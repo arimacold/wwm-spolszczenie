@@ -71,12 +71,31 @@ class Engine:
         self.http = session or requests.Session()
         self.confirm = confirm         # pytanie „użyć mimo nowszej wersji gry?"; bez niego silnik jest restrykcyjny
         self._decision: Optional[bool] = None
-        self._accepted: set = set()    # sumy obcych (nowszych) plików gry, które użytkownik zaakceptował
+        self._accepted: set = self._load_accepted()   # sumy nowszych plików gry, które użytkownik zaakceptował
         self._foreign_seen = False
         self.skipped: list = []
         self.logger = logs.get()
 
     # ------------------------------------------------------------------ pomocnicze
+    ACCEPTED_FILE = "accepted.json"
+
+    def _load_accepted(self) -> set:
+        """Decyzja „użyj mimo to” jest zapamiętywana dla danej wersji pliku gry – nie pytamy przy każdym starcie."""
+        try:
+            data = json.loads((self.data / self.ACCEPTED_FILE).read_text(encoding="utf-8"))
+            return {d for d in data.get("digests", []) if isinstance(d, str) and len(d) == 64}
+        except (OSError, ValueError, AttributeError):
+            return set()
+
+    def _remember(self, digest: str) -> None:
+        self._accepted.add(digest)
+        try:
+            self.data.mkdir(parents=True, exist_ok=True)
+            (self.data / self.ACCEPTED_FILE).write_text(
+                json.dumps({"digests": sorted(self._accepted)[-20:]}, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+
     def check_cancelled(self) -> None:
         if self.cancelled.is_set():
             raise Cancelled()
@@ -346,6 +365,18 @@ class Engine:
                     atomic_copy(payload_path(self.data, spec), target)
             if not has_installed_files(root, self.data, manifest, allow_restored=False):
                 raise OperationError("Brakuje plików tłumaczenia lub uległy zmianie. Zainstaluj spolszczenie ponownie.")
+            ours = {p.stem for p in (self.data / "payload").glob("*.pol")}   # nasze tłumaczenia (różne wersje)
+            for spec in manifest.diffs:                # nowszy plik gry już na dysku: pytamy PRZED startem gry
+                if spec.optional or self.confirm is None:
+                    continue
+                current = file_hash(spec.target(root))
+                if current not in (None, spec.original, spec.sha256) and current not in self._accepted \
+                        and current not in ours:
+                    self.logger.warning("%s: na dysku jest nowsza wersja pliku gry (%s) – pytam przed startem",
+                                        spec.name, _short(current))
+                    if not self._allow_mismatch([spec.name]):
+                        raise Cancelled()
+                    self._remember(current)
             watched, entries, was_missing = [], [], {}
             for spec in manifest.diffs:
                 target = spec.target(root)
@@ -391,7 +422,8 @@ class Engine:
                 "Gra mogła zostać zaktualizowana – poczekaj na aktualizację tłumaczenia.")
         if not self._allow_mismatch([spec.name]):
             raise Cancelled()
-        self._accepted.add(digest)
+        self._remember(digest)
+        self.progress(0.80, "Spolszczenie podmienione – sprawdzam, czy pozostaje aktywne…")
         return time.monotonic() - started
 
     def _game_running(self) -> bool:
@@ -455,10 +487,6 @@ class Engine:
             game_ok = (not wait_for_game) or (game_since is not None and now - game_since >= self.GAME_CONFIRM_SECONDS)
             for spec in specs:
                 st, target = state[spec.name], spec.target(root)
-                if st["foreign"] is not None and not spec.optional and now - st["foreign"] >= self.FOREIGN_SECONDS:
-                    start += self._decide_foreign(spec, st["fdigest"])   # czas decyzji nie liczy się do limitu
-                    st.update(sig=None, checked=None, foreign=None)
-                    continue
                 try:
                     info = target.stat()
                     seen_any = True
@@ -474,10 +502,36 @@ class Engine:
                         st["patched"] = now
                         self.logger.info("%s: plik gry ma już nasze tłumaczenie", spec.name)
                     elif digest != spec.original and digest not in self._accepted:
-                        st["foreign"], st["fdigest"] = now, digest   # gra pobrała inną wersję niż nasz oryginał
                         self.logger.warning("%s: gra pobrała inną wersję niż oryginał z manifestu (%s, oczekiwano %s)",
-                                         spec.name, _short(digest), _short(spec.original))
+                                            spec.name, _short(digest), _short(spec.original))
                         self._foreign_seen = True
+                        if spec.optional:
+                            st["foreign"], st["fdigest"] = now, digest
+                            continue
+                        if self.confirm is None:               # tryb bez pytań: nie nakładamy starego tłumaczenia
+                            self._decide_foreign(spec, digest)
+                        # Najpierw podmieniamy (zanim gra zablokuje plik), dopiero potem pytamy. Kopia świeżego
+                        # pliku gry wraca na miejsce, jeśli użytkownik nie zgodzi się na użycie tłumaczenia.
+                        save_original(self.data, target, digest)
+                        if file_hash(target) != digest:
+                            st["sig"] = None
+                            continue
+                        atomic_copy(payload_path(self.data, spec), target)
+                        self.logger.info("%s: podmieniono od razu, pytam o zgodę", spec.name)
+                        try:
+                            start += self._decide_foreign(spec, digest)   # czas decyzji nie liczy się do limitu
+                        except BaseException:
+                            backup = original_backup(self.data, spec.name, digest)
+                            try:
+                                if backup is not None:
+                                    atomic_copy(backup, target)
+                            except OSError:
+                                self.logger.warning("%s: plik zablokowany przez grę – oryginał wróci po restarcie gry",
+                                                    spec.name)
+                            raise
+                        info = target.stat()
+                        sig = (info.st_size, info.st_mtime_ns)
+                        st.update(sig=sig, checked=sig, patched=time.monotonic(), foreign=None)
                     else:
                         save_original(self.data, target, digest)
                         self.check_cancelled()

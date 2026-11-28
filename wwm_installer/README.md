@@ -160,6 +160,10 @@ podejrzanie. Ikona i dane wersji pochodzą z `assets/` (`python tools/make_icon.
   dlatego przy platformie „Epic / Launcher” instalator nie ogłasza sukcesu po samej podmianie: czeka na start
   gry `wwm.exe` (do 20 min) i ogłasza sukces dopiero, gdy gra działa 30 s z tłumaczeniem. Pilnuje też pliku
   głównego w `LocalData\Patch` i od razu przywraca tłumaczenie, gdy launcher/gra podmieni go na oryginał.
+- **Nowsza wersja gry przy uruchamianiu (2.3.2)**: jeśli na dysku już jest nowszy plik gry, pytanie
+  „Użyć mimo to?” pada **przed** startem gry. Gdy nowy plik pojawi się dopiero w trakcie, instalator
+  najpierw od razu go podmienia (zanim gra go zablokuje), a potem pyta; „Anuluj” przywraca plik gry.
+  Decyzja jest zapamiętywana dla danej wersji pliku (`Spolszczenie_Data\WWMPL\<język>\accepted.json`).
 - **Bez fałszywych alarmów antywirusa (2.3.1)**: instalator nie czyta historii uruchomionych programów
   z rejestru i nie uruchamia `tasklist`. To, czy gra działa, sprawdza po blokadzie pliku `wwm.exe`
   (Windows nie pozwala otworzyć uruchomionego programu do zapisu; plik jest tylko otwierany i zamykany,

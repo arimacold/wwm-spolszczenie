@@ -766,3 +766,41 @@ def test_game_running_check_uses_exe_lock_not_process_list(tmp_path, monkeypatch
     assert core.process_running(tmp_path) is True
     import inspect
     assert "tasklist" not in inspect.getsource(core) and "MuiCache" not in inspect.getsource(core)
+
+
+def test_newer_diff_on_disk_is_asked_before_game_starts_and_remembered(world, server, session, monkeypatch,
+                                                                       fast_watch):
+    installed(world, server, session)
+    newer = b"nowa wersja pliku z serwera gry"
+    world.diff("en").parent.mkdir(parents=True, exist_ok=True)
+    world.diff("en").write_bytes(newer)                              # gra już raz pobrała nowszy plik
+    game = FakeGame(world, "en", content=newer)
+    monkeypatch.setattr(operations, "start_game", game)
+    asked = []
+
+    def confirm(names):
+        asked.append(list(game.started))                             # gra jeszcze nie wystartowała
+        return True
+    assert engine(world, server, session, confirm=confirm).launch(str(world.game), "steam") == "patched"
+    assert asked == [[]]
+    assert world.diff("en").read_bytes() == world.translated("en", "diff")
+    # kolejne uruchomienie tej samej wersji gry – bez pytania
+    asked.clear()
+    assert engine(world, server, session, confirm=confirm).launch(str(world.game), "steam") == "patched"
+    assert asked == []
+
+
+def test_newer_diff_during_launch_is_patched_before_asking(world, server, session, monkeypatch, fast_watch):
+    installed(world, server, session)
+    newer = b"nowa wersja pliku z serwera gry"
+    monkeypatch.setattr(operations, "start_game", FakeGame(world, "en", content=newer))
+    seen = []
+
+    def confirm(names):
+        seen.append(world.diff("en").read_bytes() == world.translated("en", "diff"))
+        return True
+    log = []
+    e = engine(world, server, session, confirm=confirm)
+    assert e.launch(str(world.game), "steam") == "patched"
+    assert seen == [True]                                            # tłumaczenie było już na miejscu
+    assert not any(text.startswith("Czekam na Twoją") for _, text in e.log[-1:])
