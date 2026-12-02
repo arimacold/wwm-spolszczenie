@@ -476,6 +476,11 @@ def compute_status(root: Optional[Path], language: str, server_version: Optional
             return Status("legacy", "STARA INSTALACJA – ZAINSTALUJ PONOWNIE", read_version_file(root), server_version)
         return Status("none", "BRAK SPOLSZCZENIA", None, server_version)
     if not has_installed_files(root, data, manifest):
+        if server_version and server_version != manifest.version:
+            # gra nadpisała pliki (np. po aktualizacji), a na serwerze jest już nowsze tłumaczenie – ta sama akcja,
+            # ale bardziej zrozumiały komunikat dla gracza
+            return Status("outdated", f"DOSTĘPNA AKTUALIZACJA (masz {manifest.version})", manifest.version,
+                          server_version)
         return Status("incomplete", "WYMAGA PONOWNEJ INSTALACJI", manifest.version, server_version)
     restored = bool(restored_packages(root, data, manifest))
     if manifest.variant != variant:

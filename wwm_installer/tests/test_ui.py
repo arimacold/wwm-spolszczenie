@@ -286,7 +286,7 @@ def test_variant_picker_switches_status_and_is_saved(window, world, monkeypatch)
     window.variant_picker.set_value("story")
     assert pump(lambda: window.status and window.status.server_version == "0.3.0-beta")
     assert settings.load()["variant"] == "story"
-    assert "Wersja w budowie" in window.hint.text()
+    assert "Tylko dialogi" in window.hint.text()
     window.run_install()
     assert pump(lambda: not window.busy and window.detail.text().startswith("Zainstalowano"))
     assert world.pkg("en").read_bytes() == world.story[("en", "main")]
@@ -303,7 +303,7 @@ def test_story_warning_can_send_user_back_to_full(window, monkeypatch):
     assert asked == [1]
     assert window.variant == "full" and window.variant_picker.value == "full"
     assert settings.load().get("variant") in (None, "full")
-    assert "w budowie" in window.variant_picker.tips["story"]
+    assert "tylko dialogi" in window.variant_picker.tips["story"]
 
 
 def test_story_variant_is_winter_and_launch_is_summer(window, world, monkeypatch):

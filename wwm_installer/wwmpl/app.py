@@ -26,7 +26,7 @@ from .scene import FxOverlay, SceneWidget, make_cursor, make_icon
 from .widgets import (TITLE_FAMILIES, AuthorsFlyout, GlassCard, GlowButton, CountdownToast, IconTile, LogPanel, MessageDialog, PathPill, VariantPicker, ProgressTrack, Segmented,
                       ShadowLabel, StatusBadge, TitleBar, Theme, body_font)
 
-APP_VERSION = "2.3.2"
+APP_VERSION = "2.3.3"
 MOOD_FOR_LANGUAGE = {"en": "day", "de": "night"}
 STATUS_COLORS = {"other_variant": "#ffc94d", "current": "#3ddc84", "outdated": "#ffc94d", "incomplete": "#ffc94d", "legacy": "#ffc94d",
                  "unknown": "#ffc94d", "none": "#ff7a7a", "no_game": "#ff5d5d", "error": "#ff7a7a"}
@@ -170,12 +170,11 @@ class MainWindow(QWidget):
         self.lbl_variant = small_label("WARIANT TŁUMACZENIA", True, 150, 8.5)
         self.variant_picker = VariantPicker([
             ("full", "Pełne", "Wszystko po polsku", "book", None),
-            ("story", "Fabularne", "Fabuła po polsku, przedmioty EN", "scroll", "BETA"),
+            ("story", "Fabularne", "Tylko dialogi, reszta EN", "scroll", "BETA"),
         ], self.variant, card)
         self.variant_picker.tips["story"] = (
-            "Wersja w budowie – jeszcze niedopracowana.\n"
-            "Wiele tekstów, które powinny być po polsku, jest wciąż po angielsku.\n"
-            "Nazwy przedmiotów i menu celowo zostają po angielsku.")
+            "Tłumaczy tylko dialogi gry.\n"
+            "Przedmioty, menu i pozostałe teksty zostają po angielsku.")
         self.variant_picker.tips["full"] = "Pełne tłumaczenie: dialogi, opisy, przedmioty i menu po polsku."
         self.variant_picker.changed.connect(self.on_variant)
         self.hint = small_label("", False, 190, 9.5)
@@ -434,7 +433,8 @@ class MainWindow(QWidget):
         if self.german_pack_missing():
             self.hint.setText("Najpierw uruchom grę i wybierz Deutsch, by pobrać pakiet językowy.")
         elif self.variant == "story":
-            self.hint.setText(f"Wersja w budowie. Po instalacji wybierz w grze język: {LANGUAGES[self.language]}.")
+            self.hint.setText(f"Tylko dialogi po polsku, reszta po angielsku. Po instalacji wybierz w grze język: "
+                              f"{LANGUAGES[self.language]}.")
         else:
             self.hint.setText(f"Po instalacji wybierz w ustawieniach gry język: {LANGUAGES[self.language]}.")
 
@@ -532,13 +532,13 @@ class MainWindow(QWidget):
             QTimer.singleShot(250, self.show_german_notice)
 
     def confirm_story_variant(self) -> bool:
+        """Informacja po wybraniu wariantu fabularnego (zawsze można wrócić do Pełnego)."""
         dialog = MessageDialog(
-            self, "Wariant fabularny (BETA)",
-            "Ten wariant jest jeszcze w budowie i nie jest dopracowany.\n\n"
-            "Przetłumaczone są głównie dialogi i opisy fabularne, ale wiele tekstów, które powinny być po polsku, "
-            "wciąż jest po angielsku. Nazwy przedmiotów i elementy menu celowo pozostają po angielsku.\n\n"
-            "Jeśli chcesz kompletnego tłumaczenia, wybierz wariant Pełne.",
-            "warn", ok_text="Rozumiem, wybieram", cancel_text="Wróć do Pełnego")
+            self, "Wariant fabularny",
+            "Wersja fabularna tłumaczy tylko i wyłącznie dialogi gry.\n\n"
+            "Pamiętaj, że reszta – przedmioty, menu i pozostałe teksty – jest po angielsku.\n\n"
+            "Jeśli chcesz mieć po polsku wszystko, wybierz wariant Pełne.",
+            "info", ok_text="Rozumiem", cancel_text="Wróć do Pełnego")
         return bool(dialog.exec())
 
     def on_variant(self, value: str) -> None:

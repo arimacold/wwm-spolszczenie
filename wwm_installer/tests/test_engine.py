@@ -804,3 +804,12 @@ def test_newer_diff_during_launch_is_patched_before_asking(world, server, sessio
     assert e.launch(str(world.game), "steam") == "patched"
     assert seen == [True]                                            # tłumaczenie było już na miejscu
     assert not any(text.startswith("Czekam na Twoją") for _, text in e.log[-1:])
+
+
+def test_overwritten_files_with_newer_server_version_show_update(world, server, session):
+    world.publish()
+    world.install_game_files("en")
+    engine(world, server, session).install()
+    world.pkg("en").write_bytes(b"plik gry po aktualizacji")          # Steam nadpisał tłumaczenie
+    assert compute_status(world.game, "en", "1.0.0").state == "incomplete"
+    assert compute_status(world.game, "en", "1.1.0").state == "outdated"
