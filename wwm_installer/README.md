@@ -161,8 +161,11 @@ podejrzanie. Ikona i dane wersji pochodzą z `assets/` (`python tools/make_icon.
   dlatego przy platformie „Epic / Launcher” instalator nie ogłasza sukcesu po samej podmianie: czeka na start
   gry `wwm.exe` (do 20 min) i ogłasza sukces dopiero, gdy gra działa 30 s z tłumaczeniem. Pilnuje też pliku
   głównego w `LocalData\Patch` i od razu przywraca tłumaczenie, gdy launcher/gra podmieni go na oryginał.
-- **Gra 2.5, build 27220841 (2.4.0)**: gra czyta teksty z `…oversea2locale` (nowy format plików), więc instalator
-  zapisuje tłumaczenie w `PackageHDoversea2locale` i `LocalDataPatchHDoversea2locale`. Nowe tłumaczenie
+- **Sprawdzanie nowej wersji instalatora (2.4.1)**: przy starcie instalator (w tle, raz) pyta GitHuba o ostatnie wydanie.
+  Gdy jest nowsze, pokazuje okno z przyciskami „Pobierz i zamknij” (otwiera stronę wydania i zamyka instalator) i „Później”.
+  Brak internetu nic nie zmienia. Wygląd aplikacji bez zmian.
+- **Gra 2.5, build 27220841 (2.4.0)**: gra czyta teksty z `…oversea\v2\locale` (nowy format plików), więc instalator
+  zapisuje tłumaczenie w `Package\HD\oversea\v2\locale` i `LocalData\Patch\HD\oversea\v2\locale`. Nowe tłumaczenie
   (pełne i fabularne) zbudowane na oryginalnych plikach v2. **Wariant niemiecki (Deutsch) jest tymczasowo wyłączony**:
   opcja jest widoczna, ale wyszarzona; wróci w jednej z kolejnych wersji.
 - **Wariant fabularny 0.2.0 (2.3.3)**: zamiast ostrzeżenia „w budowie” informacja, że wersja fabularna tłumaczy

@@ -21,12 +21,12 @@ from . import core, logs, settings
 from .core import (AUTHORS, COFFEE_URL, DEFAULT_VARIANT, LANGUAGES, RAW_URL, VARIANTS, variant_url, STEAM_GUIDE_URL, Cancelled, Journal, OperationError, Status,
                    compute_status, describe_game_folder, find_game_path, game_lock, is_valid_game_path,
                    is_steam_path, resolve_game_root)
-from .operations import Engine, fetch_server_version
+from .operations import Engine, fetch_latest_release, fetch_server_version, is_newer_version
 from .scene import FxOverlay, SceneWidget, make_cursor, make_icon
 from .widgets import (TITLE_FAMILIES, AuthorsFlyout, GlassCard, GlowButton, CountdownToast, IconTile, LogPanel, MessageDialog, PathPill, VariantPicker, ProgressTrack, Segmented,
                       ShadowLabel, StatusBadge, TitleBar, Theme, body_font)
 
-APP_VERSION = "2.4.0"
+APP_VERSION = "2.4.1"
 MOOD_FOR_LANGUAGE = {"en": "day", "de": "night"}
 STATUS_COLORS = {"other_variant": "#ffc94d", "current": "#3ddc84", "outdated": "#ffc94d", "incomplete": "#ffc94d", "legacy": "#ffc94d",
                  "unknown": "#ffc94d", "none": "#ff7a7a", "no_game": "#ff5d5d", "error": "#ff7a7a"}
@@ -43,6 +43,7 @@ class Bridge(QObject):
     info = Signal(str, str)
     ask = Signal(object, object)      # (lista plików, pudełko z odpowiedzią) – pytanie „użyć mimo to?"
     finished = Signal()
+    update = Signal(str, str)         # (nowa wersja instalatora, adres strony pobierania)
 
 
 def small_label(text: str, bold: bool = False, alpha: int = 215, size: float = 10.0) -> QLabel:
@@ -100,11 +101,35 @@ class MainWindow(QWidget):
         self.bridge.info.connect(lambda title, text: self.show_message(title, text))
         self.bridge.ask.connect(self.on_ask)
         self.bridge.finished.connect(self.on_finished)
+        self.bridge.update.connect(self.on_update_available)
 
         self.scene.progress_source = self.track.displayed
         self.scene.hooks.append(self._frame)
         self.refresh_path()
         QTimer.singleShot(0, self.update_rails)
+        self.check_app_update()
+
+    def check_app_update(self) -> None:
+        """Raz przy starcie pyta GitHuba o ostatnie wydanie instalatora (w tle, bez wpływu na start)."""
+        def work():
+            release = fetch_latest_release()
+            if release and is_newer_version(release[0], APP_VERSION):
+                self.bridge.update.emit(*release)
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_update_available(self, version: str, url: str) -> None:
+        self.log.info("Dostępna nowa wersja instalatora: %s (obecna v%s)", version, APP_VERSION)
+        if self.busy or self.closing:
+            return
+        dialog = MessageDialog(
+            self, "Dostępna nowa wersja instalatora",
+            f"Jest nowsza wersja instalatora ({version.lstrip('vV')}), a Ty używasz v{APP_VERSION}.\n\n"
+            "Kliknij „Pobierz i zamknij”: otworzy się strona pobierania, a ten instalator się zamknie. "
+            "Pobraną wersję wypakuj do osobnego folderu.",
+            ok_text="Pobierz i zamknij", cancel_text="Później")
+        if dialog.exec() and not self.busy:
+            webbrowser.open(url)
+            self.close()
 
     def base_mood(self) -> str:
         """Motyw sceny: wariant fabularny = zima, pełny = dzień (EN) / noc (DE)."""

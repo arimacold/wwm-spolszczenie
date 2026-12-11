@@ -813,3 +813,33 @@ def test_overwritten_files_with_newer_server_version_show_update(world, server, 
     world.pkg("en").write_bytes(b"plik gry po aktualizacji")          # Steam nadpisał tłumaczenie
     assert compute_status(world.game, "en", "1.0.0").state == "incomplete"
     assert compute_status(world.game, "en", "1.1.0").state == "outdated"
+
+
+def test_porownanie_wersji_instalatora():
+    from wwmpl.operations import is_newer_version, parse_version
+    assert parse_version("v2.4.0.1") == (2, 4, 0, 1)
+    assert is_newer_version("2.4.1", "2.4.0")
+    assert is_newer_version("v2.5", "2.4.0.1")
+    assert not is_newer_version("2.4.0", "2.4.0")
+    assert not is_newer_version("2.4", "2.4.0")          # różna liczba członów, ta sama wersja
+    assert not is_newer_version("2.3.3", "2.4.0")
+    assert not is_newer_version("", "2.4.0") and not is_newer_version("beta", "2.4.0")
+
+
+def test_pobieranie_ostatniego_wydania(session):
+    from wwmpl.operations import fetch_latest_release
+
+    class Reply:
+        def __init__(self, data): self.data = data
+        def raise_for_status(self): pass
+        def json(self): return self.data
+
+    class Fake:
+        def __init__(self, data): self.data = data
+        def get(self, url, timeout=0, headers=None): return Reply(self.data)
+
+    ok = {"tag_name": "2.4.1", "html_url": "https://github.com/arimacold/wwm-spolszczenie/releases/tag/2.4.1"}
+    assert fetch_latest_release("http://x/", Fake(ok)) == ("2.4.1", ok["html_url"])
+    assert fetch_latest_release("http://x/", Fake({"tag_name": "2.4.1", "html_url": "http://zly"})) is None   # tylko https
+    assert fetch_latest_release("http://x/", Fake({})) is None
+    assert fetch_latest_release("http://127.0.0.1:9/", session, timeout=1) is None                            # brak sieci

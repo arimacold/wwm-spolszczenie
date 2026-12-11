@@ -3,6 +3,7 @@ Brak zależności od GUI – postęp i komunikaty przekazywane przez wywołania 
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import tempfile
 import threading
@@ -15,7 +16,7 @@ import requests
 from . import logs
 
 from .core import (
-    DEFAULT_VARIANT, RAW_URL, VARIANTS, Cancelled, Change, FileSpec, Journal, LANGUAGES, Manifest, OperationError,
+    DEFAULT_VARIANT, RAW_URL, RELEASES_API_URL, VARIANTS, Cancelled, Change, FileSpec, Journal, LANGUAGES, Manifest, OperationError,
     adopt_legacy_backup, atomic_copy, data_path, file_hash, game_lock, has_installed_files,
     load_local_manifest, matches, original_backup, payload_path, read_version_file, remove_file,
     save_original, sha256_file, start_game, sync_version_file, variant_url, describe_game_folder,
@@ -31,6 +32,31 @@ def fetch_server_version(base_url: str = RAW_URL, session=None, timeout: float =
         response.raise_for_status()
         return response.text.strip() or None
     except requests.RequestException:
+        return None
+
+
+def parse_version(text: str) -> tuple:
+    """„v2.4.0” / „2.4.0.1” → (2, 4, 0, 1); brak cyfr → ()."""
+    return tuple(int(part) for part in re.findall(r"\d+", text or ""))[:4]
+
+
+def is_newer_version(latest: str, current: str) -> bool:
+    a, b = parse_version(latest), parse_version(current)
+    if not a or not b:
+        return False
+    size = max(len(a), len(b))
+    return a + (0,) * (size - len(a)) > b + (0,) * (size - len(b))
+
+
+def fetch_latest_release(api_url: str = RELEASES_API_URL, session=None, timeout: float = 5) -> Optional[tuple]:
+    """(tag, adres strony wydania) ostatniego wydania instalatora albo None (brak sieci, limit GitHuba itp.)."""
+    try:
+        response = (session or requests).get(api_url, timeout=timeout, headers={"Accept": "application/vnd.github+json"})
+        response.raise_for_status()
+        data = response.json()
+        tag, page = str(data.get("tag_name") or "").strip(), str(data.get("html_url") or "").strip()
+        return (tag, page) if tag and page.startswith("https://") else None
+    except (requests.RequestException, ValueError, AttributeError):
         return None
 
 

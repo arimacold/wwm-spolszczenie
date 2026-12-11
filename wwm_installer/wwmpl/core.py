@@ -29,6 +29,7 @@ except ImportError:
 GITHUB_USER = "arimacold"
 REPO_NAME = "wwm-spolszczenie"
 RAW_URL = f"https://raw.githubusercontent.com/{GITHUB_USER}/{REPO_NAME}/main/"
+RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_USER}/{REPO_NAME}/releases/latest"
 STEAM_GUIDE_URL = "https://steamcommunity.com/sharedfiles/filedetails/?id=3619908590"
 COFFEE_URL = "https://buycoffee.to/arima"
 STEAM_APP_ID = "3564740"
