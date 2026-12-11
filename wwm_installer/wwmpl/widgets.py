@@ -327,6 +327,7 @@ class Segmented(QWidget):
         self.setFont(body_font(10.5, bold=True))
         fm = QFontMetrics(self.font())
         self.seg = max(fm.horizontalAdvance(t) for _, t in items) + 40
+        self.disabled: dict = {}      # wartość pozycji -> tekst dymka (pozycja widoczna, ale wyszarzona i nieklikalna)
         self.setFixedWidth(self.seg * len(items) + 8)
         if Theme.hover_cursor is not None:
             self.setCursor(Theme.hover_cursor)
@@ -354,11 +355,28 @@ class Segmented(QWidget):
         if emit:
             self.changed.emit(value)
 
+    def disable_item(self, value: str, tip: str = "") -> None:
+        """Pozycja zostaje widoczna, ale jest wyszarzona i nie da się jej wybrać (np. funkcja chwilowo wyłączona)."""
+        self.disabled[value] = tip
+        self.update()
+
+    def event(self, event):
+        if event.type() == QEvent.ToolTip:
+            i = self._at(event.position() if hasattr(event, "position") else QPointF(event.pos()))
+            tip = self.disabled.get(self.items[i][0])
+            if tip:
+                QToolTip.showText(event.globalPos(), tip, self)
+            else:
+                QToolTip.hideText()
+            return True
+        return super().event(event)
+
     def _at(self, pos) -> int:
         return max(0, min(len(self.items) - 1, int((pos.x() - 4) // self.seg)))
 
     def mouseMoveEvent(self, event):
-        self._hover = self._at(event.position())
+        i = self._at(event.position())
+        self._hover = -1 if self.items[i][0] in self.disabled else i
         self.update()
 
     def leaveEvent(self, event):
@@ -367,7 +385,9 @@ class Segmented(QWidget):
 
     def mousePressEvent(self, event):
         if self.isEnabled() and event.button() == Qt.LeftButton:
-            self.set_value(self.items[self._at(event.position())][0])
+            value = self.items[self._at(event.position())][0]
+            if value not in self.disabled:
+                self.set_value(value)
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -386,9 +406,11 @@ class Segmented(QWidget):
         p.setBrush(QBrush(g))
         p.drawRoundedRect(pill, 8, 8)
         p.setFont(self.font())
-        for i, (_, text) in enumerate(self.items):
+        for i, (value, text) in enumerate(self.items):
             r = QRectF(4 + i * self.seg, 4, self.seg, self.height() - 8)
             alpha = 255 if i == self.index else (225 if i == self._hover else 165)
+            if value in self.disabled:
+                alpha = 70
             p.setPen(QColor(255, 255, 255, alpha if on else 110))
             p.drawText(r, Qt.AlignCenter, text)
 

@@ -26,7 +26,7 @@ from .scene import FxOverlay, SceneWidget, make_cursor, make_icon
 from .widgets import (TITLE_FAMILIES, AuthorsFlyout, GlassCard, GlowButton, CountdownToast, IconTile, LogPanel, MessageDialog, PathPill, VariantPicker, ProgressTrack, Segmented,
                       ShadowLabel, StatusBadge, TitleBar, Theme, body_font)
 
-APP_VERSION = "2.3.3"
+APP_VERSION = "2.4.0"
 MOOD_FOR_LANGUAGE = {"en": "day", "de": "night"}
 STATUS_COLORS = {"other_variant": "#ffc94d", "current": "#3ddc84", "outdated": "#ffc94d", "incomplete": "#ffc94d", "legacy": "#ffc94d",
                  "unknown": "#ffc94d", "none": "#ff7a7a", "no_game": "#ff5d5d", "error": "#ff7a7a"}
@@ -165,6 +165,7 @@ class MainWindow(QWidget):
         self.seg_language = Segmented([("en", "English"), ("de", "Deutsch")], "en", card)
         self.seg_platform.changed.connect(self.on_platform)
         self.seg_language.changed.connect(self.on_language)
+        self.seg_language.disable_item("de", "Tymczasowo wyłączone: wariant niemiecki wróci w jednej z kolejnych wersji.")
         self.lbl_platform = small_label("PLATFORMA", True, 150, 8.5)
         self.lbl_language = small_label("JĘZYK GRY DO ZASTĄPIENIA", True, 150, 8.5)
         self.lbl_variant = small_label("WARIANT TŁUMACZENIA", True, 150, 8.5)
