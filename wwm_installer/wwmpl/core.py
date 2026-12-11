@@ -37,8 +37,9 @@ AUTHORS = (  # (nazwa, profil Steam, nick Discord)
     ("Pikaros", "https://steamcommunity.com/profiles/76561198157037319", "pikaros34pl"),
 )
 
-PACKAGE_DIR = Path("Package", "HD", "oversea", "locale")
-DIFF_DIR = Path("LocalData", "Patch", "HD", "oversea", "locale")
+# Od gry 2.5 (build 27220841) pliki locale leżą w katalogu v2/locale (kontener v2).
+PACKAGE_DIR = Path("Package", "HD", "oversea", "v2", "locale")
+DIFF_DIR = Path("LocalData", "Patch", "HD", "oversea", "v2", "locale")
 # Wersja ze Steam trzyma pliki tłumaczeń w Package\…\locale, a wersja z oficjalnego launchera
 # w LocalData\Patch\…\locale (tam też gra pobiera pliki *_diff).
 

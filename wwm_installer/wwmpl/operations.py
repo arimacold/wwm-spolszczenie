@@ -216,7 +216,7 @@ class Engine:
                 self.logger.info("Plik %s -> %s | w grze=%s oryginał=%s tłumaczenie=%s", spec.name, target,
                               _short(current), _short(spec.original), _short(spec.sha256))
                 if current is None and not spec.optional:
-                    where = "LocalData\\Patch" if target.parent.parts[-5:-4] == ("LocalData",) else "Package"
+                    where = "LocalData\\Patch" if "LocalData" in target.parent.parts else "Package"
                     raise OperationError(
                         f"W folderze gry nie ma pliku {spec.name} ({where}\\…\\locale). Uruchom grę raz przez "
                         f"Steam lub launcher i wybierz w ustawieniach język {LANGUAGES[self.language]}, aby gra "
