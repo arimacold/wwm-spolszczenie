@@ -345,7 +345,7 @@ class Segmented(QWidget):
 
     def set_value(self, value: str, emit: bool = True) -> None:
         idx = [v for v, _ in self.items].index(value)
-        if idx == self.index:
+        if value in self.disabled or idx == self.index:
             return
         self.index = idx
         self._anim.stop()

@@ -3,6 +3,8 @@
 Przebudowany instalator: ta sama logika wersji co wcześniej (`version.txt` w repo, `polish_version.txt`
 w grze), ale z zabezpieczeniami, kopiami zapasowymi i całkowicie nowym interfejsem (PySide6).
 
+Instrukcję dla aktualnej wersji na Epic i NetEase znajdziesz w [README wydania](../README.md). Od 2.4.2 oba pliki EN są instalowane przed startem gry. Sekcje oznaczone starszymi numerami wersji opisują historię instalatora.
+
 ## Co się zmieniło
 
 | Obszar | Teraz |

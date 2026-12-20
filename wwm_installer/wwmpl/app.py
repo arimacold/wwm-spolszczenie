@@ -26,7 +26,7 @@ from .scene import FxOverlay, SceneWidget, make_cursor, make_icon
 from .widgets import (TITLE_FAMILIES, AuthorsFlyout, GlassCard, GlowButton, CountdownToast, IconTile, LogPanel, MessageDialog, PathPill, VariantPicker, ProgressTrack, Segmented,
                       ShadowLabel, StatusBadge, TitleBar, Theme, body_font)
 
-APP_VERSION = "2.4.1"
+APP_VERSION = "2.4.2"
 MOOD_FOR_LANGUAGE = {"en": "day", "de": "night"}
 STATUS_COLORS = {"other_variant": "#ffc94d", "current": "#3ddc84", "outdated": "#ffc94d", "incomplete": "#ffc94d", "legacy": "#ffc94d",
                  "unknown": "#ffc94d", "none": "#ff7a7a", "no_game": "#ff5d5d", "error": "#ff7a7a"}
@@ -334,7 +334,7 @@ class MainWindow(QWidget):
         grid.addWidget(self.badge, 7, 0, 1, 2)
         margin = 32 if tall else 56
         self.body_layout.setContentsMargins(margin, 0, margin, 0)
-        self.body_layout.itemAt(1).spacerItem().changeSize(0, 50 if tall else 40)
+        self.body_layout.itemAt(1).spacerItem().changeSize(0, 50 if tall else 20)
 
         grid.setVerticalSpacing(9 if tall else 7)
         self.lbl_variant.setVisible(True)
@@ -494,6 +494,7 @@ class MainWindow(QWidget):
         self.update_hint()
         self.generation += 1
         generation, path, language, variant = self.generation, self.game_path, self.language, self.variant
+        platform = self.platform
         base = variant_url(self.base_url, variant)
         self.badge.set_status("Sprawdzanie…", "#9aa4c0", "", True)
         self.apply_enabled()
@@ -507,7 +508,7 @@ class MainWindow(QWidget):
                     if journal.pending.exists():
                         with game_lock(root):
                             journal.recover()
-                status = compute_status(Path(path) if path else None, language, server, variant)
+                status = compute_status(Path(path) if path else None, language, server, variant, platform)
             except (OSError, OperationError) as error:
                 status = Status("error", "SPRAWDŹ STAN INSTALACJI", None, server)
                 status.sub = str(error)
@@ -550,6 +551,8 @@ class MainWindow(QWidget):
         self.refresh_path()
 
     def on_language(self, value: str) -> None:
+        if value != "en":
+            return
         self.language = value
         self.scene.set_mood(self.base_mood())
         self.update_hint()
@@ -658,7 +661,7 @@ class MainWindow(QWidget):
                         notify=lambda text: bridge.info.emit("Informacja", text), confirm=confirm, variant=variant)
         try:
             if kind == "install":
-                engine.install()
+                engine.install(platform)
                 bridge.done.emit("install", language)
             elif kind == "restore":
                 bridge.done.emit("restore", engine.restore())

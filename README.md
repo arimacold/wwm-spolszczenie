@@ -1,5 +1,14 @@
 # Where Winds Meet – Instalator spolszczenia (wersja 2.0)
 
+## Epic / Launcher (NetEase) — instalator 2.4.2
+
+Zamknij grę, wybierz **Epic / Launcher**, wskaż folder gry (np. `wwm_standard`) i kliknij **Zainstaluj**. Po aktualizacji z instalatora 2.4.1 wykonaj instalację jeszcze raz. Wybierz wariant pełny lub fabularny i ustaw **English** w grze. Deutsch pozostaje wyłączony.
+
+Instalator zapisuje plik główny i plik `_diff` przed startem gry. Uwzględnia kopie w `LocalData/Patch/HD/oversea/v2/locale` i `Package/HD/oversea/v2/locale`. Oryginały zachowuje do przywrócenia. Po aktualizacji gry instalator ponownie sprawdza pliki. Jeśli pokazuje „Wymaga ponownej instalacji”, zamknij grę i powtórz instalację.
+
+Grę możesz uruchomić ze swojej platformy. Przycisk **Uruchom grę (PL)** otwiera Epic lub rozpoznany launcher NetEase. Jeśli instalator nie znajdzie launchera, poprosi o ręczny start.
+
+
 Przebudowany instalator: ta sama logika wersji co wcześniej (`version.txt` w repo, `polish_version.txt`
 w grze), ale z zabezpieczeniami, kopiami zapasowymi i całkowicie nowym interfejsem (PySide6).
 

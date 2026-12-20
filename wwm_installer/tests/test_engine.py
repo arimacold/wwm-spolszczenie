@@ -531,21 +531,29 @@ def test_launcher_layout_is_recognised_and_resolved(lworld):
     assert core.resolve_game_root(lworld.game.parent.parent / "nic") is None
 
 
-def test_launcher_install_restore_and_launch(lworld, lserver, session, monkeypatch, fast_watch):
+@pytest.mark.parametrize("both", [False, True])
+def test_launcher_install_restore_and_launch(lworld, lserver, session, monkeypatch, both):
     lworld.publish()
     lworld.install_game_files("en")
-    main = lworld.game / core.DIFF_DIR / lworld.name("en", "main")
-    engine(lworld, lserver, session).install()
-    assert main.read_bytes() == lworld.translated("en", "main")                 # plik główny podmieniony w Patch
-    assert not (lworld.game / core.PACKAGE_DIR).exists()                       # nic nie trafia do Package
-    assert compute_status(lworld.game, "en", "1.0.0").state == "current"
-    assert read_version_file(lworld.game) == "1.0.0"                           # polish_version.txt obok plików
-    monkeypatch.setattr(operations, "start_game", FakeGame(lworld, "en"))
-    monkeypatch.setattr(Engine, "_game_running", lambda self: True)
-    assert engine(lworld, lserver, session).launch(str(lworld.game), "launcher") == "patched"
-    assert lworld.diff("en").read_bytes() == lworld.translated("en", "diff")
-    assert engine(lworld, lserver, session).restore() == []
-    assert main.read_bytes() == lworld.original("en", "main")
+    lworld.diff("en").write_bytes(lworld.original("en", "diff"))
+    if both:
+        (lworld.game / core.PACKAGE_DIR).mkdir(parents=True)
+        for key in ("main", "diff"):
+            (lworld.game / core.PACKAGE_DIR / lworld.name("en", key)).write_bytes(lworld.original("en", key))
+    e = engine(lworld, lserver, session)
+    receipt = e.install("launcher")
+    assert len(receipt.launcher_files) == (4 if both else 2)
+    for path in receipt.launcher_files:
+        key = "diff" if path.endswith("_diff") else "main"
+        assert (lworld.game / path).read_bytes() == lworld.translated("en", key)
+    launches = []
+    monkeypatch.setattr(operations, "start_game", lambda *args: launches.append(args))
+    assert e.launch(str(lworld.game), "launcher") == "files-ready"
+    assert len(launches) == 1
+    assert e.restore() == []
+    for path in receipt.launcher_files:
+        key = "diff" if path.endswith("_diff") else "main"
+        assert (lworld.game / path).read_bytes() == lworld.original("en", key)
 
 
 def test_launcher_without_language_files_gives_clear_message(lworld, lserver, session):
@@ -619,7 +627,7 @@ def test_launcher_config_and_candidates_are_used(tmp_path, monkeypatch):
     (game / "Engine" / "Binaries" / "Win64r").mkdir(parents=True)
     launcher_dir = tmp_path / "ProgramFiles" / "wwm"
     launcher_dir.mkdir(parents=True)
-    (launcher_dir / "config.json").write_text('{"gamePath": "%s"}' % str(game).replace("\\", "\\\\"))
+    (launcher_dir / "config.json").write_text('{"gamePath": "%s"}' % str(game).replace("\\", "\\\\"), encoding="utf-8")
     log = __import__("wwmpl.logs", fromlist=["get"]).get()
     found = core._launcher_config_paths([launcher_dir], log)
     if game.drive:                                                   # wzorzec ścieżek dotyczy dysków Windows
@@ -664,78 +672,70 @@ def test_real_layout_from_arima_diagnostics(tmp_path, monkeypatch):
 
 
 
-class FakeOfficialLauncher:
-    """Zachowanie oficjalnego launchera: weryfikuje pliki (przywraca oryginalny diff I plik główny),
-    a grę uruchamia dopiero po chwili („Graj”). Gra przy starcie jeszcze raz przywraca diff."""
-
-    def __init__(self, world, lang="en"):
-        self.world, self.lang = world, lang
-        self.game_started = False
-
-    def __call__(self, game_path, platform, notify):
-        threading.Thread(target=self.run, daemon=True).start()
-
-    def run(self):
-        w, lang = self.world, self.lang
-        time.sleep(0.3)
-        w.diff(lang).write_bytes(w.original(lang, "diff"))       # weryfikacja w launcherze
-        w.pkg(lang).write_bytes(w.original(lang, "main"))        # launcher „naprawia” też plik główny
-        time.sleep(2.0)                                          # gracz klika „Graj”
-        self.game_started = True
-        time.sleep(0.3)
-        w.diff(lang).write_bytes(w.original(lang, "diff"))       # gra sprawdza pliki przy starcie
-
-
-def test_official_launcher_waits_for_game_and_keeps_translation(lworld, lserver, session, monkeypatch, fast_watch):
+def test_launcher_upgrade_from_241_and_restore_absent_diff(lworld, lserver, session):
     lworld.publish()
     lworld.install_game_files("en")
-    engine(lworld, lserver, session).install()
-    launcher = FakeOfficialLauncher(lworld)
-    monkeypatch.setattr(operations, "start_game", launcher)
-    monkeypatch.setattr(Engine, "_game_running", lambda self: launcher.game_started)
-    started = time.monotonic()
     e = engine(lworld, lserver, session)
-    assert e.launch(str(lworld.game), "launcher") == "patched"
-    assert time.monotonic() - started > 2.3                       # nie ogłoszono sukcesu przed startem gry
+    e.install()  # 2.4.1 receipt: diff is cached only
+    assert compute_status(lworld.game, "en", "1.0.0", platform="launcher").state == "incomplete"
+    e.install("launcher")
     assert lworld.diff("en").read_bytes() == lworld.translated("en", "diff")
-    assert lworld.pkg("en").read_bytes() == lworld.translated("en", "main")
-    assert any("czekam na uruchomienie gry" in text.lower() or "graj" in text.lower() for _, text in e.log)
+    e.install("launcher")
+    assert e.restore() == []
+    assert not lworld.diff("en").exists()
 
 
-def test_launch_repairs_main_file_restored_by_launcher(lworld, lserver, session, monkeypatch, fast_watch):
+def test_launcher_switch_full_to_story_preserves_originals(lworld, lserver, session):
     lworld.publish()
+    lworld.publish_story()
     lworld.install_game_files("en")
-    engine(lworld, lserver, session).install()
-    lworld.pkg("en").write_bytes(lworld.original("en", "main"))  # launcher przywrócił oryginał między sesjami
-    monkeypatch.setattr(operations, "start_game", FakeGame(lworld, "en"))
-    monkeypatch.setattr(Engine, "_game_running", lambda self: True)
-    assert engine(lworld, lserver, session).launch(str(lworld.game), "launcher") == "patched"
-    assert lworld.pkg("en").read_bytes() == lworld.translated("en", "main")
-
-
-def test_launcher_verification_after_game_close_needs_no_redownload(lworld, lserver, session, monkeypatch, fast_watch):
-    lworld.publish()
-    lworld.install_game_files("en")
-    engine(lworld, lserver, session).install()
-    # po zamknięciu gry launcher weryfikuje pliki: oryginał pliku głównego i diffu wraca na dysk
-    lworld.pkg("en").write_bytes(lworld.original("en", "main"))
     lworld.diff("en").write_bytes(lworld.original("en", "diff"))
-    status = compute_status(lworld.game, "en", "1.0.0")
-    assert status.state == "current" and status.restored               # nie „WYMAGA PONOWNEJ INSTALACJI”
-    # serwer znika: ponowna instalacja i uruchomienie działają wyłącznie z kopii lokalnej
-    for lang in ("en", "de"):
-        for key in ("main", "diff"):
-            (lworld.repo / "files" / lang / lworld.name(lang, key)).unlink()
-    e = engine(lworld, lserver, session)
-    e.install()
-    assert lworld.pkg("en").read_bytes() == lworld.translated("en", "main")
-    assert any("Kopia lokalna" in text for _, text in e.log)
-    lworld.pkg("en").write_bytes(lworld.original("en", "main"))
-    monkeypatch.setattr(operations, "start_game", FakeGame(lworld, "en"))
-    monkeypatch.setattr(Engine, "_game_running", lambda self: True)
-    assert engine(lworld, lserver, session).launch(str(lworld.game), "launcher") == "patched"
-    assert lworld.pkg("en").read_bytes() == lworld.translated("en", "main")
-    assert compute_status(lworld.game, "en", "1.0.0").restored is False
+    engine(lworld, lserver, session).install("launcher")
+    story = engine(lworld, lserver, session, variant="story")
+    story.install("launcher")
+    assert lworld.diff("en").read_bytes() == lworld.story[("en", "diff")]
+    assert story.restore() == []
+    assert lworld.diff("en").read_bytes() == lworld.original("en", "diff")
+
+
+@pytest.mark.parametrize("client", ["epic", "netease", "manual"])
+def test_launch_uses_selected_platform_or_manual_start(lworld, tmp_path, monkeypatch, client):
+    root = lworld.game
+    root.joinpath("Engine/Binaries/Win64r/wwm.exe").touch()
+    installs = tmp_path / "Epic/EpicGamesLauncher/Data/Manifests"
+    installs.mkdir(parents=True)
+    monkeypatch.setenv("ProgramData", str(tmp_path))
+    deploy = tmp_path / "NetEase/Win32/deploy"
+    deploy.mkdir(parents=True)
+    exe = deploy / "launcher.exe"
+    exe.touch()
+    monkeypatch.setattr(core, "_netease_launcher_dirs", lambda log: [deploy.parent.parent])
+    monkeypatch.setattr(core, "_registry_install_locations", lambda log: [])
+    if client == "epic":
+        (installs / "wwm.item").write_text(json.dumps({
+            "DisplayName": "Where Winds Meet", "AppName": "WWM", "InstallLocation": str(root)
+        }), encoding="utf-8")
+    elif client == "netease":
+        (deploy / "setting.ini").write_text(f"InstallPath={root}", encoding="utf-8")
+    opened, notices = [], []
+    monkeypatch.setattr(core.os, "startfile", opened.append, raising=False)
+    core.start_game(str(root), "launcher", notices.append)
+    if client == "epic":
+        assert opened == ["com.epicgames.launcher://apps/WWM?action=launch&silent=true"]
+    elif client == "netease":
+        assert opened == [str(exe)]
+    else:
+        assert not opened and len(notices) == 1
+
+
+def test_launcher_missing_or_changed_diff_requires_reinstall(lworld, lserver, session):
+    lworld.publish()
+    lworld.install_game_files("en")
+    engine(lworld, lserver, session).install("launcher")
+    lworld.diff("en").write_bytes(b"new game update")
+    assert compute_status(lworld.game, "en", "1.0.0", platform="launcher").state == "incomplete"
+    assert engine(lworld, lserver, session).restore()
+    assert lworld.diff("en").read_bytes() == b"new game update"
 
 
 def test_steam_main_file_restored_still_requires_install(world, server, session):

@@ -1,10 +1,12 @@
 """Testy dymne okna (Qt offscreen): przepływ instalacji, zmiana nastroju, zamknięcie w trakcie pracy."""
 import os
 import time
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
+from PySide6.QtGui import QFont, QFontDatabase
 from PySide6.QtCore import QCoreApplication
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -17,7 +19,14 @@ import wwmpl.operations as operations
 
 @pytest.fixture(scope="session")
 def qapp():
-    return QApplication.instance() or QApplication([])
+    application = QApplication.instance() or QApplication([])
+    # Windows offscreen can start with an empty font database.
+    if os.name == "nt" and not QFontDatabase.families():
+        fonts = Path(os.environ["SystemRoot"]) / "Fonts"
+        for name in ("segoeui.ttf", "segoeuib.ttf"):
+            QFontDatabase.addApplicationFont(str(fonts / name))
+        application.setFont(QFont("Segoe UI", 9))
+    return application
 
 
 def pump(cond, timeout=15.0):
@@ -59,9 +68,9 @@ def test_initial_status_and_buttons(window):
     assert not window.btn_launch.isEnabled() and not window.btn_restore.isEnabled()
 
 
-def test_language_switch_changes_mood(window):
+def test_german_selection_stays_disabled(window):
     window.seg_language.set_value("de")
-    assert window.language == "de" and window.scene.mood.name == "night"
+    assert window.language == window.seg_language.value == "en"
     window.seg_language.set_value("en")
     assert window.scene.mood.name == "day"
 
@@ -79,7 +88,7 @@ def test_install_then_restore_through_the_window(window, world):
 
 
 def test_closing_during_work_cancels_and_restores(window, world, monkeypatch):
-    def slow_install(self):
+    def slow_install(self, platform):
         self.progress(0.1, "powoli…")
         deadline = time.time() + 10
         while time.time() < deadline:
@@ -122,21 +131,9 @@ def test_newer_game_asks_and_accepting_installs(window, world, monkeypatch):
     assert world.pkg("en").read_bytes() == world.translated("en", "main")
 
 
-def test_german_pack_notice(window, world, monkeypatch):
-    shown = []
-    monkeypatch.setattr(appmod.MainWindow, "show_message", lambda self, title, *a, **k: shown.append(title))
-    world.diff("de").unlink(missing_ok=True)                 # gra nie pobrała jeszcze pakietu niemieckiego
+def test_german_callback_stays_disabled(window):
     window.on_language("de")
-    assert "Najpierw uruchom grę" in window.hint.text()
-    assert pump(lambda: shown == ["Najpierw pobierz pakiet niemiecki"], 2)
-    window.on_language("en")
-    assert "Po instalacji" in window.hint.text()
-    world.diff("de").parent.mkdir(parents=True, exist_ok=True)
-    world.diff("de").write_bytes(world.original("de", "diff"))   # pakiet pobrany – bez komunikatu
-    shown.clear()
-    window.on_language("de")
-    pump(lambda: False, 0.5)
-    assert shown == [] and "Po instalacji" in window.hint.text()
+    assert window.language == "en"
 
 
 def _overlaps(window):
@@ -311,7 +308,7 @@ def test_story_variant_is_winter_and_launch_is_summer(window, world, monkeypatch
     window.variant_picker.set_value("story")
     assert window.scene.mood.name == "winter"
     window.seg_language.set_value("de")
-    assert window.scene.mood.name == "winter_night"
+    assert window.scene.mood.name == "winter"
     window.seg_language.set_value("en")
     window.variant_picker.set_value("full")
     assert window.scene.mood.name == "day"

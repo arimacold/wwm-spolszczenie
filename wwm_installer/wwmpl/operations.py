@@ -20,7 +20,7 @@ from .core import (
     adopt_legacy_backup, atomic_copy, data_path, file_hash, game_lock, has_installed_files,
     load_local_manifest, matches, original_backup, payload_path, read_version_file, remove_file,
     save_original, sha256_file, start_game, sync_version_file, variant_url, describe_game_folder,
-    DIFF_DIR, process_running,
+    DIFF_DIR, PACKAGE_DIR, process_running,
 )
 
 Progress = Callable[[float, str], None]
@@ -202,7 +202,7 @@ class Engine:
         return target if matches(target, spec.original) else None
 
     # -------------------------------------------------------------------- instalacja
-    def install(self) -> Manifest:
+    def install(self, platform: str = "steam") -> Manifest:
         self.logger.info("INSTALACJA: język=%s wariant=%s folder=%s", self.language, self.variant, self.root)
         self.logger.info("Folder gry: %s", describe_game_folder(self.root))
         self.progress(0.02, "Pobieranie informacji o tłumaczeniu…")
@@ -213,10 +213,78 @@ class Engine:
             journal = Journal(self.root)
             journal.recover()
             previous = load_local_manifest(self.data, self.language)
-            applied = self._install(manifest, previous, journal)
+            if platform == "launcher":
+                applied = self._install_launcher(manifest, previous, journal)
+            elif previous and previous.launcher_files is not None:
+                raise OperationError("Ten folder ma instalację Epic / Launcher. Wybierz właściwą platformę.")
+            else:
+                applied = self._install(manifest, previous, journal)
         sync_version_file(self.root)
         self.logger.info("Zainstalowano wersję %s (%s), pominięte: %s", applied.version, applied.variant,
                       ", ".join(self.skipped) or "—")
+        return applied
+
+    def _install_launcher(self, manifest: Manifest, previous: Optional[Manifest], journal: Journal) -> Manifest:
+        if process_running(self.root):
+            raise OperationError("Zamknij grę przed instalacją spolszczenia.")
+        self.data.mkdir(parents=True, exist_ok=True)
+        old_copies = (previous.launcher_files or {}) if previous else {}
+        copies = {}
+        changes = []
+        self.skipped = []
+        with tempfile.TemporaryDirectory(dir=self.data) as directory:
+            staging = Path(directory)
+            for index, spec in enumerate(manifest.files.values()):
+                self.check_cancelled()
+                targets = [folder / spec.name for folder in (DIFF_DIR, PACKAGE_DIR)
+                           if (self.root / folder / spec.name).is_file()
+                           or (folder / spec.name).as_posix() in old_copies]
+                if not targets:
+                    if spec.optional:
+                        self.skipped.append(spec.name)
+                        continue
+                    if not spec.is_diff:
+                        raise OperationError(f"Brak {spec.name}. Wybierz English w grze, zamknij ją i ponów instalację.")
+                    targets = [DIFF_DIR / spec.name]
+                for relative in targets:
+                    key = relative.as_posix()
+                    target = self.root / relative
+                    current = file_hash(target)
+                    old = previous.files.get(spec.name) if previous else None
+                    if old and current == old.sha256:
+                        original = old_copies.get(key, old.original)
+                        if original is not None and original_backup(self.data, spec.name, original) is None:
+                            raise OperationError(f"Brak kopii oryginału {spec.name}. Sprawdź spójność plików gry.")
+                    elif current == spec.sha256:
+                        original = spec.original
+                        if original_backup(self.data, spec.name, original) is None:
+                            raise OperationError(f"Brak oryginału {spec.name}. Sprawdź spójność plików gry.")
+                    else:
+                        original = old_copies.get(key) if current is None else current
+                        if current is not None:
+                            if current != spec.original and not self._allow_mismatch([str(relative)]):
+                                raise OperationError(f"Niezgodna wersja pliku {relative}.")
+                            save_original(self.data, target, current)
+                    copies[key] = original
+                    if current != spec.sha256:
+                        source = staging / spec.name
+                        cached = payload_path(self.data, spec)
+                        if matches(cached, spec.sha256):
+                            source = cached
+                        elif not source.exists():
+                            self._download(spec, source, index / len(manifest.files), 1 / len(manifest.files))
+                        changes.append(Change(target, current, source, spec.sha256))
+            if old_copies.keys() - copies.keys():
+                raise OperationError("Zmieniono zestaw plików. Przywróć poprzednią instalację przed aktualizacją.")
+            applied = manifest.without(self.skipped)
+            applied.variant = self.variant
+            applied.launcher_files = copies
+            staged = staging / "manifest.json"
+            staged.write_text(json.dumps(applied.dump(), indent=2), encoding="utf-8")
+            local = self.data / "manifest.json"
+            changes.append(Change(local, file_hash(local), staged, sha256_file(staged)))
+            journal.apply(changes, self.check_cancelled)
+        self.progress(1.0, "Zainstalowano pliki językowe. W grze wybierz English.")
         return applied
 
     def _install(self, manifest: Manifest, previous: Optional[Manifest], journal: Journal) -> Manifest:
@@ -339,7 +407,19 @@ class Engine:
             data.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=data) as directory:
                 staging = Path(directory)
-                for spec in previous.packages:
+                if previous.launcher_files is not None:
+                    for key, original in previous.launcher_files.items():
+                        target = root / key
+                        current = file_hash(target)
+                        if current == original:
+                            continue
+                        spec = previous.files[target.name]
+                        backup = original_backup(data, spec.name, original)
+                        if current not in (None, spec.sha256) or (original is not None and backup is None):
+                            skipped.append(key)
+                            continue
+                        changes.append(Change(target, current, backup, original))
+                for spec in previous.packages if previous.launcher_files is None else ():
                     self.check_cancelled()
                     target = spec.target(root)
                     current = file_hash(target)
@@ -356,7 +436,7 @@ class Engine:
                         skipped.append(spec.name)
                         continue
                     changes.append(Change(target, current, source, spec.original))
-                for spec in previous.diffs:
+                for spec in previous.diffs if previous.launcher_files is None else ():
                     target = spec.target(root)
                     current = file_hash(target)
                     if current == spec.sha256:
@@ -383,6 +463,12 @@ class Engine:
             manifest = load_local_manifest(self.data, self.language)
             if manifest is None:
                 raise OperationError("Najpierw zainstaluj spolszczenie dla wybranego języka.")
+            if platform == "launcher" or manifest.launcher_files is not None:
+                if platform != "launcher" or manifest.launcher_files is None or not has_installed_files(root, self.data, manifest):
+                    raise OperationError("Zainstaluj spolszczenie ponownie dla Epic / Launcher.")
+                start_game(game_path, platform, self.notify)
+                self.progress(1.0, "Pliki gotowe. W grze wybierz English.")
+                return "files-ready"
             guarded = [spec for spec in self._guarded(manifest) if matches(payload_path(self.data, spec), spec.sha256)]
             for spec in guarded:                       # launcher mógł przywrócić oryginał pliku głównego
                 target = spec.target(root)

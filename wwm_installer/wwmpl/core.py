@@ -164,6 +164,9 @@ class Manifest:
     files: dict  # name -> FileSpec
     variant: str = DEFAULT_VARIANT
 
+    # Local installer receipt. Keys are validated paths relative to the game.
+    launcher_files: Optional[dict] = None
+
     @classmethod
     def parse(cls, payload, language: str) -> "Manifest":
         try:
@@ -190,7 +193,8 @@ class Manifest:
         return cls(version.strip(), language, files, variant if variant in VARIANTS else DEFAULT_VARIANT)
 
     def dump(self) -> dict:
-        return {"version": self.version, "variant": self.variant,
+        return {**({"launcher_files": self.launcher_files} if self.launcher_files is not None else {}),
+                "version": self.version, "variant": self.variant,
                 "languages": {self.language: {"files": {n: s.to_json() for n, s in self.files.items()}}}}
 
     def without(self, names: Iterable[str]) -> "Manifest":
@@ -225,7 +229,18 @@ def load_local_manifest(data: Path, language: str) -> Optional[Manifest]:
     if not path.is_file():
         return None
     try:
-        return Manifest.parse(json.loads(path.read_text(encoding="utf-8")), language)
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        manifest = Manifest.parse(raw, language)
+        if "launcher_files" in raw:
+            copies = raw["launcher_files"]
+            allowed = {(folder / name).as_posix() for folder in (PACKAGE_DIR, DIFF_DIR) for name in manifest.files}
+            if (not isinstance(copies, dict) or not copies or not copies.keys() <= allowed
+                    or any(v is not None and not (isinstance(v, str) and HEX.fullmatch(v)) for v in copies.values())
+                    or not {s.name for s in manifest.files.values() if not s.optional}
+                    <= {Path(key).name for key in copies}):
+                raise OperationError("Uszkodzony zapis instalacji launchera.")
+            manifest.launcher_files = copies
+        return manifest
     except (ValueError, OperationError):
         return None  # uszkodzony lokalny manifest = brak instalacji; instalacja go odtworzy
 
@@ -391,6 +406,8 @@ class Journal:
                     remove_file(change.target)
                 else:
                     atomic_copy(change.source, change.target)
+                    if not matches(change.target, change.after):
+                        raise OperationError(f"Zapisany plik {change.target.name} ma niezgodną sumę kontrolną.")
             check_cancelled()
             self.finish()
         except BaseException:
@@ -457,6 +474,8 @@ def restored_packages(root: Path, data: Path, manifest: Manifest) -> list:
 
 
 def has_installed_files(root: Path, data: Path, manifest: Manifest, allow_restored: bool = True) -> bool:
+    if manifest.launcher_files is not None:
+        return all(matches(root / key, manifest.files[Path(key).name].sha256) for key in manifest.launcher_files)
     for spec in manifest.packages:
         if matches(spec.target(root), spec.sha256):
             continue
@@ -467,7 +486,7 @@ def has_installed_files(root: Path, data: Path, manifest: Manifest, allow_restor
 
 
 def compute_status(root: Optional[Path], language: str, server_version: Optional[str],
-                   variant: str = DEFAULT_VARIANT) -> Status:
+                   variant: str = DEFAULT_VARIANT, platform: Optional[str] = None) -> Status:
     if root is None:
         return Status("no_game", "NIE ODNALEZIONO GRY!")
     data = data_path(root, language)
@@ -477,14 +496,14 @@ def compute_status(root: Optional[Path], language: str, server_version: Optional
         if read_version_file(root) and not others:
             return Status("legacy", "STARA INSTALACJA – ZAINSTALUJ PONOWNIE", read_version_file(root), server_version)
         return Status("none", "BRAK SPOLSZCZENIA", None, server_version)
-    if not has_installed_files(root, data, manifest):
+    if (platform == "launcher" and manifest.launcher_files is None) or not has_installed_files(root, data, manifest):
         if server_version and server_version != manifest.version:
             # gra nadpisała pliki (np. po aktualizacji), a na serwerze jest już nowsze tłumaczenie – ta sama akcja,
             # ale bardziej zrozumiały komunikat dla gracza
             return Status("outdated", f"DOSTĘPNA AKTUALIZACJA (masz {manifest.version})", manifest.version,
                           server_version)
         return Status("incomplete", "WYMAGA PONOWNEJ INSTALACJI", manifest.version, server_version)
-    restored = bool(restored_packages(root, data, manifest))
+    restored = manifest.launcher_files is None and bool(restored_packages(root, data, manifest))
     if manifest.variant != variant:
         name = VARIANTS[manifest.variant][0].upper()
         status = Status("other_variant", f"ZAINSTALOWANO WARIANT {name} ({manifest.version})",
@@ -648,7 +667,7 @@ def _registry_install_locations(log) -> list:
     return found
 
 
-def _epic_install_locations(log) -> list:
+def _epic_games(log) -> list:
     found = []
     manifests = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Epic" / "EpicGamesLauncher" / "Data" / "Manifests"
     try:
@@ -665,8 +684,12 @@ def _epic_install_locations(log) -> list:
             location = data.get("InstallLocation")
             if location:
                 log.info("Epic: %s -> %s", data.get("DisplayName"), location)
-                found.append(Path(location))
+                found.append((Path(location), data.get("AppName")))
     return found
+
+
+def _epic_install_locations(log) -> list:
+    return [location for location, _ in _epic_games(log)]
 
 
 def find_game_path(platform: str) -> Optional[str]:
@@ -884,18 +907,29 @@ def start_game(game_path: str, platform: str, notify: Callable[[str], None]) -> 
         return
     from . import logs
     log = logs.get()
-    exe = find_official_launcher(log) if platform != "steam" else None
-    exe = exe or find_launch_exe(Path(game_path))
-    if exe is None:
-        log.warning("Nie znaleziono pliku .exe gry/launchera w %s", game_path)
-        notify("Nie znaleziono pliku .exe. Uruchom grę ręcznie ze swojej platformy – instalator poczeka na nią.")
-        return
-    log.info("Uruchamiam: %s", exe)
-    try:
-        opener(str(exe))
-    except OSError as error:
-        log.error("Nie udało się uruchomić %s: %s", exe, error)
-        notify("Nie udało się włączyć gry automatycznie. Uruchom ją ręcznie – instalator poczeka na nią.")
+    from urllib.parse import quote
+    root = Path(game_path).resolve()
+    for location, app_name in _epic_games(log):
+        if resolve_game_root(location) == root and isinstance(app_name, str) and app_name:
+            try:
+                opener("com.epicgames.launcher://apps/" + quote(app_name, safe="") + "?action=launch&silent=true")
+            except OSError:
+                notify("Spolszczenie gotowe. Uruchom grę z biblioteki Epic Games.")
+            return
+    folders = [root, root.parent, *_netease_launcher_dirs(log), *_registry_install_locations(log)]
+    for folder in folders:
+        if folder != root and folder != root.parent and not any(
+                resolve_game_root(path) == root for path in launcher_setting_paths([folder], log)):
+            continue
+        for exe in (folder / "Win32" / "deploy" / "launcher.exe", folder / "launcher.exe"):
+            if exe.is_file():
+                try:
+                    opener(str(exe))
+                    log.info("Uruchamiam launcher: %s", exe)
+                    return
+                except OSError as error:
+                    log.warning("Nie udało się otworzyć %s: %s", exe, error)
+    notify("Spolszczenie gotowe. Uruchom grę ze swojej biblioteki Epic lub oficjalnego launchera NetEase.")
 
 
 GAME_EXE_NAMES = ("wherewindsmeet.exe", "wwm.exe", "wwm_game.exe")
