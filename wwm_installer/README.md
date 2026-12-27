@@ -3,7 +3,7 @@
 Przebudowany instalator: ta sama logika wersji co wcześniej (`version.txt` w repo, `polish_version.txt`
 w grze), ale z zabezpieczeniami, kopiami zapasowymi i całkowicie nowym interfejsem (PySide6).
 
-Instrukcję dla aktualnej wersji na Epic i NetEase znajdziesz w [README wydania](../README.md). Od 2.4.2 oba pliki EN są instalowane przed startem gry. Sekcje oznaczone starszymi numerami wersji opisują historię instalatora.
+Instrukcję dla aktualnej wersji na Epic i NetEase znajdziesz w [README wydania](../README.md). Od 2.4.2 na Epic i NetEase oba pliki wybranego języka są instalowane przed startem gry. Sekcje oznaczone starszymi numerami wersji opisują historię instalatora.
 
 ## Co się zmieniło
 
@@ -163,13 +163,23 @@ podejrzanie. Ikona i dane wersji pochodzą z `assets/` (`python tools/make_icon.
   dlatego przy platformie „Epic / Launcher” instalator nie ogłasza sukcesu po samej podmianie: czeka na start
   gry `wwm.exe` (do 20 min) i ogłasza sukces dopiero, gdy gra działa 30 s z tłumaczeniem. Pilnuje też pliku
   głównego w `LocalData\Patch` i od razu przywraca tłumaczenie, gdy launcher/gra podmieni go na oryginał.
+- **2.5.0**:
+  - wraca wariant **Deutsch**,
+  - wersja **instalowana** (Inno Setup, bez administratora) i **przenośna** (ZIP) bez nieużywanych bibliotek Qt,
+  - **zasobnik** tylko za zgodą (domyślnie wyłączony) z pilnowaniem plików: zapisuje wyłącznie, gdy plik gry jest
+    bajt w bajt oryginałem, z którego powstało tłumaczenie; po „Przywróć” milczy do następnej instalacji;
+    autostart to osobna zgoda,
+  - **aktualizacja aplikacji** tylko, gdy wydanie na GitHubie (`digest` plików) i `aplikacja.json` na serwerze
+    są zgodne; przy różnicy nic nie jest pobierane, przy jednym źródle zostaje link do strony wydań,
+  - **kontrola plików aplikacji** z listą `pliki-<wersja>.json`, której sumę potwierdza GitHub; wersja instalowana
+    ma przycisk „Napraw”. Nie chroni to przed przejęciem komputera, na którym powstaje wydanie.
 - **Sprawdzanie nowej wersji instalatora (2.4.1)**: przy starcie instalator (w tle, raz) pyta GitHuba o ostatnie wydanie.
   Gdy jest nowsze, pokazuje okno z przyciskami „Pobierz i zamknij” (otwiera stronę wydania i zamyka instalator) i „Później”.
   Brak internetu nic nie zmienia. Wygląd aplikacji bez zmian.
 - **Gra 2.5, build 27220841 (2.4.0)**: gra czyta teksty z `…oversea\v2\locale` (nowy format plików), więc instalator
   zapisuje tłumaczenie w `Package\HD\oversea\v2\locale` i `LocalData\Patch\HD\oversea\v2\locale`. Nowe tłumaczenie
-  (pełne i fabularne) zbudowane na oryginalnych plikach v2. **Wariant niemiecki (Deutsch) jest tymczasowo wyłączony**:
-  opcja jest widoczna, ale wyszarzona; wróci w jednej z kolejnych wersji.
+  (pełne i fabularne) zbudowane na oryginalnych plikach v2. Wariant niemiecki był w 2.4.x wyłączony
+  (wrócił w 2.5.0).
 - **Wariant fabularny 0.2.0 (2.3.3)**: zamiast ostrzeżenia „w budowie” informacja, że wersja fabularna tłumaczy
   tylko dialogi, a reszta jest po angielsku. Gdy gra nadpisała pliki, a na serwerze jest już nowsze tłumaczenie,
   status to „DOSTĘPNA AKTUALIZACJA” zamiast „WYMAGA PONOWNEJ INSTALACJI”.

@@ -166,6 +166,8 @@ class Manifest:
 
     # Local installer receipt. Keys are validated paths relative to the game.
     launcher_files: Optional[dict] = None
+    # Sumy oryginałów opublikowane w manifeście serwera (bez „użyj mimo to”) – tylko na nich działa pilnowanie.
+    published: Optional[dict] = None
 
     @classmethod
     def parse(cls, payload, language: str) -> "Manifest":
@@ -194,18 +196,19 @@ class Manifest:
 
     def dump(self) -> dict:
         return {**({"launcher_files": self.launcher_files} if self.launcher_files is not None else {}),
+                **({"published": self.published} if self.published is not None else {}),
                 "version": self.version, "variant": self.variant,
                 "languages": {self.language: {"files": {n: s.to_json() for n, s in self.files.items()}}}}
 
     def without(self, names: Iterable[str]) -> "Manifest":
         skip = set(names)
         return Manifest(self.version, self.language, {n: s for n, s in self.files.items() if n not in skip},
-                        self.variant)
+                        self.variant, published=self.published)
 
     def with_originals(self, mapping: dict) -> "Manifest":
         """Kopia manifestu, w której wskazane pliki mają inną sumę „oryginału" (wersja gry nowsza niż tłumaczenie)."""
         files = {n: (replace(s, original=mapping[n]) if n in mapping else s) for n, s in self.files.items()}
-        return Manifest(self.version, self.language, files, self.variant)
+        return Manifest(self.version, self.language, files, self.variant, published=self.published)
 
     @property
     def packages(self):
@@ -231,6 +234,9 @@ def load_local_manifest(data: Path, language: str) -> Optional[Manifest]:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
         manifest = Manifest.parse(raw, language)
+        published = raw.get("published")
+        if isinstance(published, dict) and all(isinstance(v, str) and HEX.fullmatch(v) for v in published.values()):
+            manifest.published = published
         if "launcher_files" in raw:
             copies = raw["launcher_files"]
             allowed = {(folder / name).as_posix() for folder in (PACKAGE_DIR, DIFF_DIR) for name in manifest.files}

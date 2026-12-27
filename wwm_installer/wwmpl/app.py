@@ -15,18 +15,20 @@ import requests
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QFont, QIcon
 from PySide6.QtWidgets import (QApplication, QBoxLayout, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-                               QVBoxLayout, QWidget)
+                               QMenu, QSystemTrayIcon, QVBoxLayout, QWidget)
 
-from . import core, logs, settings
+from . import core, logs, settings, system, updates
 from .core import (AUTHORS, COFFEE_URL, DEFAULT_VARIANT, LANGUAGES, RAW_URL, VARIANTS, variant_url, STEAM_GUIDE_URL, Cancelled, Journal, OperationError, Status,
                    compute_status, describe_game_folder, find_game_path, game_lock, is_valid_game_path,
                    is_steam_path, resolve_game_root)
-from .operations import Engine, fetch_latest_release, fetch_server_version, is_newer_version
+from .guard import CHANGED, REINSTALL, RESTORED, Guard
+from .operations import Engine, fetch_server_version
 from .scene import FxOverlay, SceneWidget, make_cursor, make_icon
+from .settings_dialog import SettingsDialog
 from .widgets import (TITLE_FAMILIES, AuthorsFlyout, GlassCard, GlowButton, CountdownToast, IconTile, LogPanel, MessageDialog, PathPill, VariantPicker, ProgressTrack, Segmented,
                       ShadowLabel, StatusBadge, TitleBar, Theme, body_font)
 
-APP_VERSION = "2.4.2"
+APP_VERSION = "2.5.0"
 MOOD_FOR_LANGUAGE = {"en": "day", "de": "night"}
 STATUS_COLORS = {"other_variant": "#ffc94d", "current": "#3ddc84", "outdated": "#ffc94d", "incomplete": "#ffc94d", "legacy": "#ffc94d",
                  "unknown": "#ffc94d", "none": "#ff7a7a", "no_game": "#ff5d5d", "error": "#ff7a7a"}
@@ -43,7 +45,10 @@ class Bridge(QObject):
     info = Signal(str, str)
     ask = Signal(object, object)      # (lista plików, pudełko z odpowiedzią) – pytanie „użyć mimo to?"
     finished = Signal()
-    update = Signal(str, str)         # (nowa wersja instalatora, adres strony pobierania)
+    update = Signal(object, bool)     # (wynik updates.check_update, czy sprawdzenie ręczne)
+    integrity = Signal(object, bool)  # (wynik updates.verify_app, czy sprawdzenie ręczne)
+    downloaded = Signal(object, str)  # (pobrany plik aktualizacji, tryb: install | portable)
+    guard = Signal(object)            # zdarzenia pilnowania plików
 
 
 def small_label(text: str, bold: bool = False, alpha: int = 215, size: float = 10.0) -> QLabel:
@@ -60,6 +65,7 @@ class MainWindow(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setWindowTitle("Where Winds Meet – Instalator")
         self.log = logs.setup(f"v{APP_VERSION}")
+        self.log.info("Aplikacja: %s (%s)", system.app_dir(), "instalowana" if system.is_installed() else "przenośna")
         app = QApplication.instance()
         if app is not None and "QToolTip" not in app.styleSheet():
             # dymki w stylu instalatora zamiast systemowych (jasnych)
@@ -70,8 +76,10 @@ class MainWindow(QWidget):
         self.win_w, self.win_h = SIZES[self.layout_mode]
         self.setFixedSize(self.win_w, self.win_h)
         self.base_url = base_url
-        self.platform, self.language = "steam", "en"
-        saved_variant = settings.load().get("variant")
+        saved = settings.load()
+        self.platform = saved.get("platform") if saved.get("platform") in ("steam", "launcher") else "steam"
+        self.language = saved.get("language") if saved.get("language") in LANGUAGES else "en"
+        saved_variant = saved.get("variant")
         self.variant = saved_variant if saved_variant in VARIANTS else DEFAULT_VARIANT
         self.game_path: Optional[str] = None
         self.status: Optional[Status] = None
@@ -79,6 +87,13 @@ class MainWindow(QWidget):
         self.cancelled = threading.Event()
         self.generation = 0
         self.last_detail = ""
+        self.quitting = False
+        self.tray: Optional[QSystemTrayIcon] = None
+        self.work_lock = threading.Lock()     # operacje na plikach gry: okno albo pilnowanie, nie naraz
+        self.guard = Guard()
+        self._guard_stop: Optional[threading.Event] = None
+        self._pending_notices: list = []      # komunikaty odłożone do otwarcia okna z zasobnika
+        self._tray_hint_shown = False
 
         Theme.hover_cursor = make_cursor(True)
         Theme.normal_cursor = make_cursor(False)
@@ -102,34 +117,313 @@ class MainWindow(QWidget):
         self.bridge.ask.connect(self.on_ask)
         self.bridge.finished.connect(self.on_finished)
         self.bridge.update.connect(self.on_update_available)
+        self.bridge.integrity.connect(self.on_integrity)
+        self.bridge.downloaded.connect(self.on_downloaded)
+        self.bridge.guard.connect(self.on_guard)
 
         self.scene.progress_source = self.track.displayed
         self.scene.hooks.append(self._frame)
         self.refresh_path()
         QTimer.singleShot(0, self.update_rails)
+        if saved.get("tray") and self.tray_available():
+            self.apply_tray(True, save=False)
         self.check_app_update()
+        if system.is_compiled():
+            self.check_files()
 
-    def check_app_update(self) -> None:
-        """Raz przy starcie pyta GitHuba o ostatnie wydanie instalatora (w tle, bez wpływu na start)."""
+    # ------------------------------------------------------------------ aktualizacje aplikacji
+    def check_app_update(self, manual: bool = False) -> None:
+        """Pyta GitHuba i hosting o nową wersję aplikacji (w tle, bez wpływu na start)."""
+        kind = updates.SETUP if system.is_installed() else updates.PORTABLE
+
         def work():
-            release = fetch_latest_release()
-            if release and is_newer_version(release[0], APP_VERSION):
-                self.bridge.update.emit(*release)
+            result = updates.check_update(APP_VERSION, kind)
+            self.bridge.update.emit(result, manual)
         threading.Thread(target=work, daemon=True).start()
 
-    def on_update_available(self, version: str, url: str) -> None:
-        self.log.info("Dostępna nowa wersja instalatora: %s (obecna v%s)", version, APP_VERSION)
-        if self.busy or self.closing:
+    def on_update_available(self, result, manual: bool = False) -> None:
+        self.log.info("Aktualizacja aplikacji: %s %s %s (obecna v%s)", result.state, result.version or "",
+                      result.notes if result.state == "mismatch" else "", APP_VERSION)
+        if self.closing:
             return
-        dialog = MessageDialog(
-            self, "Dostępna nowa wersja instalatora",
-            f"Jest nowsza wersja instalatora ({version.lstrip('vV')}), a Ty używasz v{APP_VERSION}.\n\n"
-            "Kliknij „Pobierz i zamknij”: otworzy się strona pobierania, a ten instalator się zamknie. "
-            "Pobraną wersję wypakuj do osobnego folderu.",
-            ok_text="Pobierz i zamknij", cancel_text="Później")
-        if dialog.exec() and not self.busy:
-            webbrowser.open(url)
-            self.close()
+        if result.state in ("current", "offline"):
+            if manual:
+                self.show_message("Aktualizacje", f"Masz najnowszą wersję (v{APP_VERSION})." if result.state == "current"
+                                  else "Nie udało się połączyć z GitHubem ani z serwerem. Spróbuj później.")
+            return
+        if self.defer_until_visible("Instalator: aktualizacja", "Kliknij, aby zobaczyć szczegóły.",
+                                    lambda: self.on_update_available(result, manual)):
+            return
+        if self.busy:
+            self._pending_notices.append(lambda: self.on_update_available(result, manual))
+            return
+        if result.state == "mismatch":
+            self.show_message(
+                "Nie aktualizuję – dane się różnią",
+                f"Pojawiła się wersja {result.version}, ale GitHub i serwer podają różne dane "
+                f"({result.notes}).\n\nNiczego nie pobieram. To bywa chwilowe w trakcie publikacji – spróbuj później. "
+                "Jeśli problem się powtarza, daj znać autorom.", "warn")
+        elif result.state == "unverified":
+            dialog = MessageDialog(
+                self, "Jest nowsza wersja",
+                f"Widzę wersję {result.version}, ale potwierdza ją tylko jedno z dwóch źródeł, więc nie pobieram jej "
+                "automatycznie.\n\nMożesz pobrać ją ręcznie ze strony wydań na GitHubie.",
+                "warn", ok_text="Otwórz stronę", cancel_text="Później")
+            if dialog.exec():
+                webbrowser.open(updates.MANUAL_PAGE)
+        elif system.is_installed():
+            dialog = MessageDialog(
+                self, "Dostępna nowa wersja",
+                f"Jest wersja {result.version} (masz {APP_VERSION}). GitHub i serwer potwierdzają te same pliki."
+                + (f"\n\n{result.notes}" if result.notes else "")
+                + "\n\nAplikacja pobierze instalator, sprawdzi go, zainstaluje i uruchomi się ponownie.",
+                ok_text="Zainstaluj", cancel_text="Później")
+            if dialog.exec() and not self.busy:
+                self.download_update(result.asset, "install")
+        else:
+            dialog = MessageDialog(
+                self, "Dostępna nowa wersja",
+                f"Jest wersja {result.version} (masz {APP_VERSION}). GitHub i serwer potwierdzają te same pliki."
+                + (f"\n\n{result.notes}" if result.notes else "")
+                + "\n\nPobiorę paczkę do folderu Pobrane i sprawdzę ją. Ta kopia się nie podmienia.",
+                ok_text="Pobierz", cancel_text="Później")
+            if dialog.exec() and not self.busy:
+                self.download_update(result.asset, "portable")
+
+    def download_update(self, asset, mode: str, version: Optional[str] = None) -> None:
+        """Pobiera w tle; `asset=None` + `version` = instalator tej wersji (naprawa)."""
+        if self.busy:
+            return
+        self.busy = True
+        self.cancelled.clear()
+        self.apply_enabled()
+        self.scene.hero.set_mode("bar")
+        folder = system.downloads_dir() if mode == "portable" else system.app_data() / "aktualizacje"
+
+        def work():
+            try:
+                wanted = asset or updates.repair_asset(version)
+                if wanted is None:
+                    raise OperationError("Nie mogę potwierdzić instalatora tej wersji na GitHubie i na serwerze. "
+                                         "Pobierz go ręcznie ze strony wydań na GitHubie.")
+                path = updates.download(wanted, folder, lambda v: self.bridge.progress.emit(
+                    v, f"Pobieranie aktualizacji… {int(v * 100)}%"), self.cancelled)
+                self.bridge.downloaded.emit(path, mode)
+            except Cancelled:
+                self.bridge.done.emit("cancelled", None)
+            except (OperationError, OSError, requests.RequestException) as error:
+                self.log.error("Aktualizacja nie powiodła się: %s", error)
+                self.bridge.failed.emit("Aktualizacja", str(error))
+            finally:
+                self.bridge.finished.emit()
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_downloaded(self, path, mode: str) -> None:
+        if self.closing:
+            return
+        if mode == "install":
+            self.log.info("Uruchamiam instalator aktualizacji: %s", path)
+            try:
+                system.run_setup(path)
+            except OSError as error:
+                self.show_message("Aktualizacja", f"Nie udało się uruchomić instalatora:\n{error}", "error")
+                return
+            QTimer.singleShot(200, self.quit_app)
+        else:
+            self.detail.setText("Pobrano nową wersję.")
+            system.show_in_explorer(path)
+            self.show_message("Pobrano nową wersję",
+                              f"Plik: {path}\n\nZamknij ten instalator i wypakuj nową wersję do osobnego folderu.",
+                              "success")
+
+    # ------------------------------------------------------------------ kontrola plików aplikacji
+    def check_files(self, manual: bool = False) -> None:
+        folder = system.app_dir()
+
+        def work():
+            try:
+                result = updates.verify_app(folder, APP_VERSION)
+            except OSError as error:
+                self.log.warning("Kontrola plików aplikacji nieudana: %s", error)
+                return
+            self.bridge.integrity.emit(result, manual)
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_integrity(self, result, manual: bool = False) -> None:
+        self.log.info("Pliki aplikacji: %s, potwierdzone=%s %s", result.state, result.verified,
+                      "; ".join(result.problems[:20]))
+        if self.closing or (not manual and result.state not in ("changed", "mismatch")):
+            return
+        if self.defer_until_visible("Instalator: pliki aplikacji", "Kliknij, aby zobaczyć szczegóły.",
+                                    lambda: self.on_integrity(result, manual), first=True):
+            return
+        if result.state == "ok":
+            self.show_message("Pliki aplikacji",
+                              "Pliki są zgodne z opublikowanymi – potwierdzone na GitHubie i na serwerze."
+                              if result.verified else
+                              "Pliki są zgodne z opublikowaną listą, ale udało się ją sprawdzić tylko w jednym źródle.",
+                              "success")
+        elif result.state == "mismatch":
+            self.show_message("Listy plików się różnią",
+                              "Lista plików na serwerze nie zgadza się z tą na GitHubie, więc nie ufam żadnej.\n\n"
+                              "Daj znać autorom. Instalator najlepiej pobierz ponownie ze strony wydań na GitHubie.",
+                              "warn")
+        elif result.state == "changed":
+            shown = "\n".join(result.problems[:6])
+            if len(result.problems) > 6:
+                shown += f"\n… i jeszcze {len(result.problems) - 6}"
+            dialog = MessageDialog(
+                self, "Pliki aplikacji różnią się od opublikowanych",
+                f"{shown}\n\nMogły się uszkodzić albo ktoś je podmienił (czasem to skutek działania antywirusa).",
+                "warn", ok_text="Napraw" if system.is_installed() else "Otwórz stronę", cancel_text="Zamknij")
+            if dialog.exec() and not self.busy:
+                if system.is_installed():
+                    self.download_update(None, "install", APP_VERSION)
+                else:
+                    webbrowser.open(updates.MANUAL_PAGE)
+        else:
+            self.show_message("Pliki aplikacji",
+                              "Nie udało się pobrać listy plików. Sprawdź internet i spróbuj później."
+                              if result.state == "offline" else
+                              f"Dla wersji {APP_VERSION} nie ma opublikowanej listy plików.", "warn")
+
+    # ------------------------------------------------------------------ zasobnik i pilnowanie
+    GUARD_INTERVAL = 2.0
+
+    @staticmethod
+    def tray_available() -> bool:
+        return QSystemTrayIcon.isSystemTrayAvailable()
+
+    def apply_tray(self, enabled: bool, save: bool = True) -> None:
+        """Zasobnik tylko za zgodą użytkownika; wyłączony = zamknięcie okna kończy program."""
+        if save:
+            settings.save(tray=enabled)
+        QApplication.instance().setQuitOnLastWindowClosed(not enabled)
+        if enabled and self.tray is None:
+            tray = QSystemTrayIcon(QIcon(make_icon(64)), self)
+            tray.setToolTip("Spolszczenie WWM – pilnuję plików")
+            menu = QMenu()
+            menu.addAction("Otwórz instalator").triggered.connect(self.show_from_tray)
+            menu.addAction("Przestań chować i pilnować").triggered.connect(self.leave_tray)
+            menu.addSeparator()
+            menu.addAction("Zakończ").triggered.connect(self.quit_app)
+            tray.setContextMenu(menu)
+            self._tray_menu = menu
+            tray.activated.connect(self._tray_clicked)
+            tray.messageClicked.connect(self.show_from_tray)
+            tray.show()
+            self.tray = tray
+            self.start_guard()
+        elif not enabled:
+            self.stop_guard()
+            if self.tray is not None:
+                self.tray.hide()
+                self.tray.deleteLater()
+                self.tray = None
+            if save and system.is_installed():
+                system.set_autostart(False)
+
+    def _tray_clicked(self, reason) -> None:
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self.show_from_tray()
+
+    def leave_tray(self) -> None:
+        self.apply_tray(False)
+        self.show_from_tray()     # bez ikony w zasobniku nie zostawiamy programu niewidocznego
+
+    def hide_to_tray(self) -> None:
+        self.closing = False
+        self.flyout.hide()
+        self.hide()
+        self.scene.timer.stop()
+        if not self._tray_hint_shown and self.tray is not None:
+            self._tray_hint_shown = True
+            self.tray.showMessage("Instalator jest przy zegarze",
+                                  "Pilnuję plików spolszczenia. Aby zakończyć: prawy przycisk na ikonie → Zakończ.",
+                                  QSystemTrayIcon.Information, 6000)
+
+    def show_from_tray(self) -> None:
+        self.setWindowOpacity(1.0)
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        if not self.scene.timer.isActive():
+            self.scene._last = time.perf_counter()
+            self.scene.timer.start(16)
+        if self._pending_notices:
+            QTimer.singleShot(300, self._show_notices)
+
+    def _show_notices(self) -> None:
+        if self._pending_notices and self.isVisible() and not self.busy:
+            self._pending_notices.pop(0)()          # dialog jest modalny – następny dopiero po zamknięciu
+            QTimer.singleShot(0, self._show_notices)
+
+    def defer_until_visible(self, title: str, text: str, notice, first: bool = False) -> bool:
+        """Okno schowane: zamiast wyskakującego dialogu dymek w zasobniku, dialog po otwarciu."""
+        if self.tray is None or self.isVisible():
+            return False
+        self._pending_notices.insert(0 if first else len(self._pending_notices), notice)
+        self.tray.showMessage(title, text, QSystemTrayIcon.Information, 6000)
+        return True
+
+    def guard_roots(self) -> list:
+        saved = settings.load()
+        roots = list(saved.get("installed_roots") or [])
+        roots += [saved.get("game_path_steam"), saved.get("game_path_launcher"), self.game_path]
+        return [root for root in roots if isinstance(root, str) and root]
+
+    def start_guard(self) -> None:
+        if self._guard_stop is not None:
+            return
+        stop = self._guard_stop = threading.Event()
+        self.guard = Guard()          # po ponownym włączeniu wszystkie pliki oceniamy od nowa
+
+        def work():
+            while not stop.wait(self.GUARD_INTERVAL):
+                if self.busy:
+                    continue
+                with self.work_lock:
+                    if stop.is_set():
+                        break
+                    try:
+                        events = self.guard.tick(self.guard_roots(), stop=stop)
+                    except Exception:      # pilnowanie nie może przestać działać przez jeden błąd
+                        self.log.exception("Błąd pilnowania plików")
+                        continue
+                if events:
+                    self.bridge.guard.emit(events)
+        threading.Thread(target=work, daemon=True).start()
+
+    def stop_guard(self) -> None:
+        if self._guard_stop is not None:
+            self._guard_stop.set()
+            self._guard_stop = None
+
+    def on_guard(self, events: list) -> None:
+        texts = {
+            RESTORED: ("Spolszczenie przywrócone", "Gra przywróciła oryginalny plik – wgrałem tłumaczenie z powrotem."),
+            REINSTALL: ("Gra przywróciła oryginalne pliki", "Otwórz instalator i kliknij „Zainstaluj”."),
+            CHANGED: ("Pliki gry się zmieniły", "Niczego nie ruszam. Sprawdź w instalatorze, czy jest nowe "
+                                                "tłumaczenie."),
+        }
+        for kind in dict.fromkeys(event.kind for event in events):
+            title, text = texts[kind]
+            if self.tray is not None:
+                self.tray.showMessage(title, text, QSystemTrayIcon.Information, 6000)
+            self.detail.setText(f"{title}.")
+        if not self.busy:
+            self.refresh_status()
+
+    # ------------------------------------------------------------------ ustawienia
+    def open_settings(self) -> None:
+        dialog = SettingsDialog(self, tray=self.tray is not None, tray_available=self.tray_available(),
+                                autostart=system.is_installed() and system.autostart_enabled(),
+                                installed=system.is_installed(), compiled=system.is_compiled())
+        dialog.tray_changed.connect(self.apply_tray)
+        dialog.autostart_changed.connect(system.set_autostart)
+        dialog.check_updates.connect(lambda: self.check_app_update(manual=True))
+        dialog.check_files.connect(lambda: self.check_files(manual=True))
+        dialog.exec()
 
     def base_mood(self) -> str:
         """Motyw sceny: wariant fabularny = zima, pełny = dzień (EN) / noc (DE)."""
@@ -186,11 +480,10 @@ class MainWindow(QWidget):
         grid.setHorizontalSpacing(24)
         grid.setVerticalSpacing(7)
         self.card_grid = grid
-        self.seg_platform = Segmented([("steam", "Steam"), ("launcher", "Epic / Launcher")], "steam", card)
-        self.seg_language = Segmented([("en", "English"), ("de", "Deutsch")], "en", card)
+        self.seg_platform = Segmented([("steam", "Steam"), ("launcher", "Epic / Launcher")], self.platform, card)
+        self.seg_language = Segmented([("en", "English"), ("de", "Deutsch")], self.language, card)
         self.seg_platform.changed.connect(self.on_platform)
         self.seg_language.changed.connect(self.on_language)
-        self.seg_language.disable_item("de", "Tymczasowo wyłączone: wariant niemiecki wróci w jednej z kolejnych wersji.")
         self.lbl_platform = small_label("PLATFORMA", True, 150, 8.5)
         self.lbl_language = small_label("JĘZYK GRY DO ZASTĄPIENIA", True, 150, 8.5)
         self.lbl_variant = small_label("WARIANT TŁUMACZENIA", True, 150, 8.5)
@@ -279,13 +572,17 @@ class MainWindow(QWidget):
         self.tile_authors.hovered.connect(lambda on: self._flyout_hover_changed("tile", on))
         self.flyout.hovered.connect(lambda on: self._flyout_hover_changed("menu", on))
         version = small_label(f"v{APP_VERSION}", False, 120, 8.5)
-        version.setFixedWidth(64)
+        version.setFixedWidth(80)
         spacer = QWidget(self.scene)
-        spacer.setFixedWidth(64)
+        spacer.setFixedWidth(80)
         spacer_row = QHBoxLayout(spacer)
         spacer_row.setContentsMargins(0, 0, 0, 0)
+        spacer_row.setSpacing(4)
+        self.tile_settings = IconTile("settings", "Ustawienia: zasobnik, aktualizacje, pliki aplikacji", spacer, size=38)
+        self.tile_settings.clicked.connect(self.open_settings)
         self.tile_logs = IconTile("logs", "Logi instalatora (przy zgłaszaniu problemu)", spacer, size=38)
         spacer_row.addStretch()
+        spacer_row.addWidget(self.tile_settings)
         spacer_row.addWidget(self.tile_logs)
         self.log_panel = LogPanel(self, self.log_context)   # rodzic = okno, żeby leżał nad warstwą z bohaterem
         self.tile_logs.clicked.connect(self.toggle_logs)
@@ -381,7 +678,9 @@ class MainWindow(QWidget):
 
     def log_context(self) -> dict:
         status = self.status.state if self.status else "—"
-        return {"Instalator": f"v{APP_VERSION}", "Platforma": self.platform, "Język": self.language,
+        mode = "instalowana" if system.is_installed() else "przenośna"
+        return {"Instalator": f"v{APP_VERSION}", "Wersja": mode, "Zasobnik": "tak" if self.tray else "nie",
+                "Platforma": self.platform, "Język": self.language,
                 "Wariant": self.variant, "Folder gry": self.game_path or "nie wykryto", "Status": status}
 
     def place_log_panel(self) -> None:
@@ -548,12 +847,12 @@ class MainWindow(QWidget):
     # ---------------------------------------------------------------- akcje użytkownika
     def on_platform(self, value: str) -> None:
         self.platform = value
+        settings.save(platform=value)
         self.refresh_path()
 
     def on_language(self, value: str) -> None:
-        if value != "en":
-            return
         self.language = value
+        settings.save(language=value)
         self.scene.set_mood(self.base_mood())
         self.update_hint()
         self.refresh_status()
@@ -618,6 +917,9 @@ class MainWindow(QWidget):
     def show_message(self, title: str, text: str, kind: str = "info", extra=None) -> None:
         if self.closing:
             return
+        if self.tray is not None and not self.isVisible():
+            self.tray.showMessage(title, text, QSystemTrayIcon.Information, 8000)
+            return
         MessageDialog(self, title, text, kind, extra).exec()
 
     def run_install(self) -> None:
@@ -660,13 +962,15 @@ class MainWindow(QWidget):
         engine = Engine(path, language, bridge.progress.emit, self.cancelled, self.base_url,
                         notify=lambda text: bridge.info.emit("Informacja", text), confirm=confirm, variant=variant)
         try:
-            if kind == "install":
-                engine.install(platform)
-                bridge.done.emit("install", language)
-            elif kind == "restore":
-                bridge.done.emit("restore", engine.restore())
-            else:
-                bridge.done.emit("launch", engine.launch(path, platform))
+            with self.work_lock:
+                if kind == "install":
+                    engine.install(platform)
+                    self.remember_root(path)
+                    bridge.done.emit("install", language)
+                elif kind == "restore":
+                    bridge.done.emit("restore", engine.restore())
+                else:
+                    bridge.done.emit("launch", engine.launch(path, platform))
         except Cancelled:
             self.log.info("%s: anulowano", kind)
             bridge.done.emit("cancelled", None)
@@ -690,6 +994,11 @@ class MainWindow(QWidget):
         finally:
             bridge.finished.emit()
 
+    @staticmethod
+    def remember_root(path: str) -> None:
+        roots = [r for r in (settings.load().get("installed_roots") or []) if isinstance(r, str) and r != path]
+        settings.save(installed_roots=(roots + [path])[-4:])
+
     def ask_use_anyway(self, names: list) -> bool:
         dialog = MessageDialog(
             self, "Nowsza wersja gry",
@@ -704,6 +1013,8 @@ class MainWindow(QWidget):
         answer = False
         try:
             if not self.closing:
+                if not self.isVisible():
+                    self.show_from_tray()
                 answer = self.ask_use_anyway(names)
         finally:
             box["answer"] = answer
@@ -755,7 +1066,7 @@ class MainWindow(QWidget):
             return
         self.update_rails()
         self.scene.hero.start_farewell(self.COUNTDOWN)
-        toast = CountdownToast(self, self.COUNTDOWN)
+        toast = CountdownToast(self, self.COUNTDOWN, "Chowam się za" if self.tray is not None else "Zamykam za")
         self._countdown = toast
         toast.finished_countdown.connect(self._farewell_strike)
         toast.cancelled.connect(self._farewell_cancelled)
@@ -768,6 +1079,10 @@ class MainWindow(QWidget):
 
     def _farewell_strike(self) -> None:
         """Zero: samuraj przecina krzyżyk, okno rozsypuje się i znika."""
+        if self.tray is not None:        # w zasobniku dalej pilnujemy – bez efektów zamykania
+            self.scene.hero.cancel_farewell()
+            self.hide_to_tray()
+            return
         self.log.info("Automatyczne zamknięcie instalatora po udanym wstrzyknięciu")
         self.scene.hero.strike()
         cx, cy = self.close_button_center()
@@ -796,6 +1111,8 @@ class MainWindow(QWidget):
         if self.scene.hero.mode == "bar":
             self.scene.hero.set_mode("patrol")
         self.refresh_status()
+        if self._pending_notices:
+            QTimer.singleShot(2500, self._show_notices)
 
     def changeEvent(self, event):
         # zminimalizowane okno nie animuje sceny – zero zużycia procesora w tle
@@ -809,19 +1126,43 @@ class MainWindow(QWidget):
 
     # ------------------------------------------------------------------- zamykanie
     def request_close(self) -> None:
-        if self.busy:
+        if self.tray is not None and not self.quitting:
+            self.hide_to_tray()           # trwająca operacja działa dalej w tle
+        elif self.busy:
             self.closing = True
             self.cancelled.set()
             self.detail.setText("Anulowanie operacji i odzyskiwanie plików…")
         else:
             self.close()
 
-    def closeEvent(self, event):
+    def quit_app(self) -> None:
+        self.quitting = True
         if self.busy:
+            self.request_close()          # najpierw bezpieczne przerwanie; on_finished dokończy zamykanie
+        else:
+            self.close()
+
+    def on_session_end(self, manager) -> None:
+        """Wyłączanie Windows albo instalator aktualizacji: kończymy, ale nie w środku zapisu plików gry."""
+        self.quitting = True
+        if self.busy:
+            self.closing = True
+            self.cancelled.set()
+        if self.work_lock.acquire(timeout=4):      # operacja (i cofanie zmian) zakończona
+            self.work_lock.release()
+        else:
+            manager.cancel()
+        QTimer.singleShot(5000, lambda: setattr(self, "quitting", self.closing))   # wylogowanie mogło być cofnięte
+
+    def closeEvent(self, event):
+        if (self.tray is not None and not self.quitting) or self.busy:
             event.ignore()
             self.request_close()
         else:
             event.accept()
+            self.stop_guard()
+            if self.tray is not None:
+                self.tray.hide()
             QApplication.quit()
 
 
@@ -833,9 +1174,27 @@ def main() -> int:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("arima.wwm.spolszczenie.installer")
         except Exception:
             pass
+    background = system.BACKGROUND_ARG in sys.argv       # autostart z Windows
+    instance = system.SingleInstance()
+    if not instance.first:
+        if not background:
+            instance.ask_first_to_show()
+        return 0
+    if background and not settings.load().get("tray"):
+        return 0                                          # bez zgody na zasobnik nic nie działa w tle
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setApplicationName("Where Winds Meet – Instalator spolszczenia")
     window = MainWindow()
-    window.show()
+    # wyłączanie Windows i instalator aktualizacji muszą móc nas zamknąć, a nie tylko schować
+    app.commitDataRequest.connect(window.on_session_end)
+    if not background:
+        window.show()
+    elif window.tray is None:
+        window.showMinimized()
+    else:
+        window.scene.timer.stop()
+    listener = QTimer()
+    listener.timeout.connect(lambda: window.show_from_tray() if instance.show_requested() else None)
+    listener.start(400)
     return app.exec()

@@ -51,6 +51,7 @@ def window(qapp, world, server, monkeypatch, tmp_path):
     monkeypatch.setattr(appmod.MainWindow, "ask_use_anyway", lambda self, names: False)
     monkeypatch.setattr(appmod.MainWindow, "confirm_story_variant", lambda self: True)
     monkeypatch.setattr(appmod.MainWindow, "offer_auto_close", lambda self: None)
+    monkeypatch.setattr(appmod.updates, "check_update", lambda *a, **k: appmod.updates.Update("current"))
     w = appmod.MainWindow(base_url=server)
     w.show()
     assert pump(lambda: w.status is not None)
@@ -68,11 +69,38 @@ def test_initial_status_and_buttons(window):
     assert not window.btn_launch.isEnabled() and not window.btn_restore.isEnabled()
 
 
-def test_german_selection_stays_disabled(window):
+def test_german_selection_switches_language(window, world):
     window.seg_language.set_value("de")
-    assert window.language == window.seg_language.value == "en"
+    assert window.language == window.seg_language.value == "de"
+    assert window.scene.mood.name == "night"
+    assert pump(lambda: window.status and window.status.state == "none")
     window.seg_language.set_value("en")
     assert window.scene.mood.name == "day"
+
+
+def test_tray_is_opt_in_and_off_by_default(window):
+    from wwmpl import settings
+    assert window.tray is None and not settings.load().get("tray")
+    window.request_close()
+    assert pump(lambda: not window.isVisible(), 2)
+
+
+def test_tray_hides_window_instead_of_quitting(window, monkeypatch):
+    from wwmpl import settings
+    monkeypatch.setattr(appmod.MainWindow, "tray_available", staticmethod(lambda: True))
+    window.apply_tray(True)
+    try:
+        assert settings.load()["tray"] is True
+        window.request_close()
+        assert pump(lambda: not window.isVisible(), 2)
+        window.show_from_tray()
+        assert window.isVisible() and window.scene.timer.isActive()
+        window.close()                                  # Alt+F4 też tylko chowa
+        assert pump(lambda: not window.isVisible(), 2)
+        window.leave_tray()
+        assert window.tray is None and window.isVisible() and settings.load()["tray"] is False
+    finally:
+        window.apply_tray(False, save=False)
 
 
 def test_install_then_restore_through_the_window(window, world):
@@ -129,11 +157,6 @@ def test_newer_game_asks_and_accepting_installs(window, world, monkeypatch):
     window.run_install()
     assert pump(lambda: not window.busy and window.detail.text().startswith("Zainstalowano"))
     assert world.pkg("en").read_bytes() == world.translated("en", "main")
-
-
-def test_german_callback_stays_disabled(window):
-    window.on_language("de")
-    assert window.language == "en"
 
 
 def _overlaps(window):
@@ -308,7 +331,7 @@ def test_story_variant_is_winter_and_launch_is_summer(window, world, monkeypatch
     window.variant_picker.set_value("story")
     assert window.scene.mood.name == "winter"
     window.seg_language.set_value("de")
-    assert window.scene.mood.name == "winter"
+    assert window.scene.mood.name == "winter_night"
     window.seg_language.set_value("en")
     window.variant_picker.set_value("full")
     assert window.scene.mood.name == "day"

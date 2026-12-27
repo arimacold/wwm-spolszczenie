@@ -798,8 +798,9 @@ class CountdownToast(QWidget):
     finished_countdown = Signal()
     cancelled = Signal()
 
-    def __init__(self, parent, seconds: int = 10):
+    def __init__(self, parent, seconds: int = 10, action: str = "Zamykam za"):
         super().__init__(parent)
+        self.action = action
         self.total = float(seconds)
         self.left = float(seconds)
         self.setFixedSize(410, 46)
@@ -834,7 +835,7 @@ class CountdownToast(QWidget):
 
     def _update_caption(self) -> None:
         n = max(0, math.ceil(self.left - 1e-6))
-        self.caption.setText(f"<b>Spolszczenie działa!</b>&nbsp; Zamykam za {n} s")
+        self.caption.setText(f"<b>Spolszczenie działa!</b>&nbsp; {self.action} {n} s")
 
     def _tick(self) -> None:
         self.left = max(0.0, self.left - 0.05)
@@ -975,6 +976,14 @@ class IconTile(QWidget):
             for k, w in enumerate((8.0, 10.5, 6.5)):
                 y = -1.5 + k * 3.6
                 p.drawLine(QPointF(-4.2, y), QPointF(-4.2 + w, y))
+        elif self.kind == "settings":  # koło zębate
+            p.drawEllipse(QPointF(0, 0), 6.0, 6.0)
+            p.drawEllipse(QPointF(0, 0), 2.4, 2.4)
+            for k in range(8):
+                p.save()
+                p.rotate(45 * k)
+                p.drawLine(QPointF(0, -7.2), QPointF(0, -9.4))
+                p.restore()
         else:                          # dwie osoby
             p.setBrush(with_alpha(ink, 0.25))
             for dx, s in ((5.5, 0.82), (-4.5, 1.0)):

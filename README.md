@@ -1,8 +1,21 @@
 # Where Winds Meet – Instalator spolszczenia (wersja 2.0)
 
-## Epic / Launcher (NetEase) — instalator 2.4.2
+## Instalator 2.5.0
 
-Zamknij grę, wybierz **Epic / Launcher**, wskaż folder gry (np. `wwm_standard`) i kliknij **Zainstaluj**. Po aktualizacji z instalatora 2.4.1 wykonaj instalację jeszcze raz. Wybierz wariant pełny lub fabularny i ustaw **English** w grze. Deutsch pozostaje wyłączony.
+Pobierz ze strony [instalator.jianghu.pl](https://instalator.jianghu.pl/) albo z [wydań na GitHubie](https://github.com/arimacold/wwm-spolszczenie/releases/latest) jedną z dwóch wersji:
+
+- **Instalowana** – `WWM-Spolszczenie-Setup-2.5.0.exe`: dla bieżącego użytkownika, bez uprawnień administratora, wybór folderu, skrót w menu Start, aktualizacja jednym przyciskiem. Ponownie uruchomiony instalator proponuje aktualizację, naprawę albo odinstalowanie.
+- **Przenośna** – `WWM-Spolszczenie-Przenosna-2.5.0.zip`: rozpakuj i uruchom, bez instalowania.
+
+Instalator nie jest podpisany cyfrowo, więc Windows może pokazać ostrzeżenie SmartScreen („Więcej informacji” → „Uruchom mimo to”).
+
+**Zasobnik jest opcjonalny i domyślnie wyłączony.** Po włączeniu w ustawieniach (koło zębate) zamknięcie okna chowa aplikację przy zegarze, a ona przywraca tłumaczenie, gdy gra wgra z powrotem oryginalny plik – nigdy na nowszą wersję gry. Autostart z Windows to osobna zgoda.
+
+Nową wersję aplikacji proponujemy tylko wtedy, gdy GitHub i nasz serwer podają te same pliki.
+
+## Epic / Launcher (NetEase)
+
+Zamknij grę, wybierz **Epic / Launcher**, wskaż folder gry (np. `wwm_standard`) i kliknij **Zainstaluj**. Wybierz wariant pełny lub fabularny i w grze ustaw ten język, który zastępujesz (**English** albo **Deutsch**).
 
 Instalator zapisuje plik główny i plik `_diff` przed startem gry. Uwzględnia kopie w `LocalData/Patch/HD/oversea/v2/locale` i `Package/HD/oversea/v2/locale`. Oryginały zachowuje do przywrócenia. Po aktualizacji gry instalator ponownie sprawdza pliki. Jeśli pokazuje „Wymaga ponownej instalacji”, zamknij grę i powtórz instalację.
 

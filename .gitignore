@@ -5,6 +5,7 @@ dist/
 *.build/
 *.dist/
 .venv/
+.venv-build/
 venv/
 .pytest_cache/
 /wwm_installer/orginal/
