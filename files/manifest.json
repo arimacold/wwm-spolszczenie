@@ -1,14 +1,14 @@
 {
-  "version": "2.5.2-27614371",
+  "version": "2.5.3-27614371",
   "languages": {
     "en": {
       "files": {
         "translate_words_map_en": {
-          "sha256": "e7c0cec31f700a83b0dd7895c47b4f2f9f9e0f2ea5dba88099c18147cbcb5a37",
+          "sha256": "320670729a7ab4b69fff1bbb39effbebd8ffc4ccb6e7cc0086b9d53024709058",
           "original": "333354ed01fee3694070de64c23041ddea498f01584b4f31c2bc0f7800e71082"
         },
         "translate_words_map_en_diff": {
-          "sha256": "5215617d486cff0f1ed57669252dfd993a926969b5e94113e2a8f707c89e0273",
+          "sha256": "8dbec9b1b85bc33003adbe7346e9edeb53419d6710b18db35184981bdf1815f4",
           "original": "5a0e9ca99c384c08580a4fbe9691bbafaa2f9aa75e0c2b1ba2391ff0f50c4aa9"
         }
       }
@@ -16,11 +16,11 @@
     "de": {
       "files": {
         "translate_words_map_de": {
-          "sha256": "e7c0cec31f700a83b0dd7895c47b4f2f9f9e0f2ea5dba88099c18147cbcb5a37",
+          "sha256": "320670729a7ab4b69fff1bbb39effbebd8ffc4ccb6e7cc0086b9d53024709058",
           "original": "03dc4115781f326e19a5a93fe3b5e2f76ee566bcf39ff67ac663419b5e59c1a0"
         },
         "translate_words_map_de_diff": {
-          "sha256": "5215617d486cff0f1ed57669252dfd993a926969b5e94113e2a8f707c89e0273",
+          "sha256": "8dbec9b1b85bc33003adbe7346e9edeb53419d6710b18db35184981bdf1815f4",
           "original": "97c5dc45fd59aac8921494d07cfa032bdbb64a201a74a48b0654255cd99ade45"
         }
       }
